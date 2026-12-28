@@ -1,0 +1,10 @@
+# Gilt, wenn der Server für sich gebaut wird. Im Gesamtprojekt zählt die Datei darüber, der Ablauf „Server“ vergleicht beide.
+[versions]
+kotlin = "2.5.0"
+zxing = "3.6.0"
+
+[libraries]
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
+
+[plugins]
+kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }

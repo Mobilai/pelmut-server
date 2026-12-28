@@ -1,0 +1,10 @@
+# Nur was zum Bauen nötig ist. Passwörter und Daten geraten so nie in ein Image.
+*
+!gradlew
+!gradle
+!src
+!build.gradle.kts
+!settings.gradle.kts
+!VERSION
+!LICENSE
+!pelmut-server.sh

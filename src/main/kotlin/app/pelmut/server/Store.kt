@@ -1,0 +1,285 @@
+package app.pelmut.server
+
+import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermissions
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+
+/** Ein hinterlegter Datenstand. Der Inhalt ist verschlüsselt, der Server kennt nur Größe und Zeitpunkt. */
+data class Entry(val device: String, val version: String, val size: Long, val updatedAt: Long)
+
+class LimitException(message: String) : Exception(message)
+
+/** Der Haushalt hat seine Daten hier gelöscht. Seine Geräte sollen aufhören, statt sie wieder hochzuladen. */
+class GoneException(/** Gesetzt, wenn eine Party aufgelöst wurde: das offengelegte Geheimnis dessen, der sie angelegt hat. */ val secret: String? = null) : Exception()
+
+/**
+ * Ablage auf der Platte: data/households/<Haushalt>/<Gerät>.bin, daneben „access“ mit dem Schlüssel, mit dem sich der
+ * Haushalt angemeldet hat, und „gone“, wenn er sich gelöscht hat. Bei einer Party stehen dort auch „until“ (Ende), „owner“
+ * (Kennzeichen dessen, der sie angelegt hat) und nach dem Auflösen „dissolved“ (dessen Geheimnis). Bewusst ohne Datenbank, eine Sicherung ist
+ * ein Kopieren des Ordners. Geht alles verloren, laden die Geräte ihren Stand beim nächsten Abgleich neu hoch.
+ */
+class Store(
+    private val root: File,
+    private val maxHouseholds: Int,
+    private val maxDevices: Int,
+    private val now: () -> Long = System::currentTimeMillis,
+    /** Grenzen für alles zusammen und je Haushalt, in Byte. */
+    private val maxTotal: Long = Long.MAX_VALUE,
+    private val maxPerHousehold: Long = Long.MAX_VALUE,
+    /** Ein Haushalt mit Enddatum, etwa für eine Party, darf mehr Geräte haben. Dafür verschwindet er danach von selbst. */
+    private val maxPartyDevices: Int = maxDevices,
+) {
+    private inner class Household {
+        val entries = sortedMapOf<String, Entry>()
+        var revision = 0L
+        var access: String? = null
+        var accessAt = 0L
+        var goneAt: Long? = null
+        /** Ende eines Haushalts auf Zeit. Steht seit der Anmeldung fest. */
+        var until: Long? = null
+        /** Kennzeichen dessen, der die Party angelegt hat. Nur wer das Geheimnis dahinter kennt, darf sie auflösen. */
+        var owner: String? = null
+        /** Aufgelöst: Übrig ist nur noch dieser Vermerk mit dem Geheimnis, damit jedes Gerät den Befehl selbst prüfen kann. */
+        var dissolved: String? = null
+        val changed = lock.newCondition()!!
+        val bytes get() = entries.values.sumOf { it.size }
+    }
+
+    // Kein synchronized: Darauf wartende Anfragen würden sonst je einen ganzen Betriebssystem-Thread festhalten.
+    private val lock = ReentrantLock()
+    private val households = HashMap<String, Household>()
+    private val appeared = lock.newCondition()!!
+    private var total = 0L
+    /** Unterscheidet Serverstarts, damit wartende Geräte nach einem Neustart sofort neu nachsehen. */
+    private val epoch = now().toString(36)
+
+    init {
+        root.mkdirs()
+        check(root.isDirectory && root.canWrite()) { "Kein Schreibzugriff auf $root" }
+        root.listFiles { f -> f.isDirectory && HOUSEHOLD.matches(f.name) }.orEmpty().forEach { dir ->
+            val h = Household()
+            dir.listFiles().orEmpty().forEach { f ->
+                val id = f.name.removeSuffix(".bin")
+                if (f.name.endsWith(".bin") && DEVICE.matches(id)) h.entries[id] = Entry(id, version(f.readBytes()), f.length(), f.lastModified())
+                else if (f.name.endsWith(".tmp")) f.delete() // abgebrochener Schreibvorgang
+                else if (f.name == ACCESS) { h.access = f.readText().trim().takeIf { Auth.OWN_KEY.matches(it) }; h.accessAt = f.lastModified() }
+                else if (f.name == GONE) h.goneAt = f.lastModified()
+                else if (f.name == UNTIL) h.until = f.readText().trim().toLongOrNull()
+                else if (f.name == OWNER) h.owner = f.readText().trim().takeIf { MARK.matches(it) }
+                else if (f.name == DISSOLVED) h.dissolved = f.readText().trim().takeIf { SECRET.matches(it) }
+            }
+            // Beim Auflösen kam ein Neustart dazwischen: Die Daten müssen trotzdem weg.
+            if (h.dissolved != null) { h.entries.keys.forEach { File(dir, "$it.bin").delete() }; h.entries.clear() }
+            if (h.entries.isNotEmpty() || h.access != null) { households[dir.name] = h; total += h.bytes }
+        }
+    }
+
+    data class Listing(val revision: String, val entries: List<Entry>)
+
+    fun isParty(household: String): Boolean = lock.withLock { households[household]?.until != null }
+
+    /** Hat diese Party jemanden, der allein über ihre Daten hier bestimmt? */
+    fun hasOwner(household: String): Boolean = lock.withLock { households[household]?.also { h -> h.dissolved?.let { throw GoneException(it) } }?.owner != null }
+
+    fun accessOf(household: String): String? = lock.withLock { households[household]?.access }
+
+    enum class Registration { OK, TAKEN }
+
+    /**
+     * Ein Haushalt meldet sich mit einem eigenen Schlüssel an. Der erste gewinnt, danach kommt nur noch hinein, wer ihn kennt.
+     * Eine erneute Anmeldung mit demselben Schlüssel hebt eine Löschung wieder auf. [claim] stellt einen Haushalt um, der noch keinen eigenen hat. [onNew] läuft nur, wenn dafür ein Platz gebraucht wird.
+     * [until] und [owner] zählen nur bei der ersten Anmeldung. Sonst könnte ein Gast das Ende verschieben oder die Party an sich nehmen.
+     */
+    fun register(household: String, key: String, claim: Boolean = false, until: Long? = null, owner: String? = null, onNew: () -> Unit = {}): Registration = lock.withLock {
+        val h = households[household]
+        if (h != null) {
+            if (h.access == null && claim) { saveAccess(household, h, key); changed(h) }
+            if (h.access != key) return Registration.TAKEN
+            // Eine aufgelöste Party lebt nicht wieder auf.
+            h.dissolved?.let { throw GoneException(it) }
+            if (h.goneAt != null) { h.goneAt = null; File(File(root, household), GONE).delete() }
+            return Registration.OK
+        }
+        if (households.size >= maxHouseholds) throw LimitException("Dieser Server nimmt keine weiteren Haushalte auf")
+        onNew()
+        households[household] = Household().also { h2 ->
+            saveAccess(household, h2, key)
+            h2.until = until?.takeIf { it > now() && it - now() <= MAX_PARTY_MS }?.also { File(File(root, household), UNTIL).writeText("$it") }
+            if (h2.until != null) h2.owner = owner?.takeIf { MARK.matches(it) }?.also { File(File(root, household), OWNER).writeText(it) }
+        }
+        Registration.OK
+    }
+
+    private fun saveAccess(household: String, h: Household, key: String) {
+        val file = File(File(root, household).apply { mkdirs() }, ACCESS)
+        file.writeText(key)
+        runCatching { Files.setPosixFilePermissions(file.toPath(), PosixFilePermissions.fromString("rw-------")) }
+        h.access = key
+        h.accessAt = now()
+    }
+
+    fun list(household: String): Listing = lock.withLock {
+        val h = households[household]
+        check(h)
+        Listing("$epoch-${h?.revision ?: 0}", h?.entries?.values?.toList().orEmpty())
+    }
+
+    private fun check(h: Household?) { if (h?.dissolved != null || h?.goneAt != null) throw GoneException(h.dissolved) }
+
+    /** Wartet, bis sich der Haushalt gegenüber [known] ändert, höchstens [waitMs]. */
+    fun awaitChange(household: String, known: String, waitMs: Long): Listing = lock.withLock {
+        var left = TimeUnit.MILLISECONDS.toNanos(waitMs)
+        while (list(household).revision == known && left > 0) left = (households[household]?.changed ?: appeared).awaitNanos(left)
+        list(household)
+    }
+
+    /** Gelesen wird ohne Sperre. Weil Schreiben erst daneben ablegt und dann umbenennt, ist der Inhalt immer vollständig. */
+    fun read(household: String, device: String): ByteArray? {
+        lock.withLock { check(households[household]); if (households[household]?.entries?.containsKey(device) != true) return null }
+        return try { file(household, device).readBytes() } catch (e: java.io.FileNotFoundException) { null } catch (e: java.nio.file.NoSuchFileException) { null }
+    }
+
+    fun write(household: String, device: String, data: ByteArray): Entry = lock.withLock {
+        val existing = households[household]
+        check(existing)
+        if (existing == null && households.size >= maxHouseholds) throw LimitException("Dieser Server nimmt keine weiteren Haushalte auf")
+        if (existing != null && device !in existing.entries && existing.entries.size >= if (existing.until != null) maxPartyDevices else maxDevices) throw LimitException("Zu viele Geräte in diesem Haushalt")
+        val more = data.size - (existing?.entries?.get(device)?.size ?: 0)
+        if (more > 0 && total + more > maxTotal) throw LimitException("Der Speicher des Servers ist voll")
+        if (more > 0 && (existing?.bytes ?: 0) + more > maxPerHousehold) throw LimitException("Dieser Haushalt belegt zu viel Speicher")
+        val target = file(household, device)
+        target.parentFile.mkdirs()
+        // Erst daneben schreiben, dann umbenennen: Ein Stromausfall hinterlässt nie eine halbe Datei.
+        val temp = File(target.parentFile, "$device.tmp")
+        temp.outputStream().use { it.write(data); it.fd.sync() }
+        try {
+            Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (e: AtomicMoveNotSupportedException) {
+            Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+        val h = existing ?: Household().also { households[household] = it; appeared.signalAll() }
+        total += more
+        Entry(device, version(data), data.size.toLong(), now()).also { h.entries[device] = it; changed(h) }
+    }
+
+    fun delete(household: String, device: String): Boolean = lock.withLock {
+        val h = households[household] ?: return false
+        h.dissolved?.let { throw GoneException(it) }
+        val old = h.entries.remove(device) ?: return false
+        total -= old.size
+        file(household, device).delete()
+        changed(h)
+        // Eine Party mit Kennzeichen bleibt angemeldet. Sonst könnte ein Gast sie leeren und mit seinem eigenen neu anmelden.
+        if (h.entries.isEmpty() && h.goneAt == null && h.owner == null) forget(household)
+        true
+    }
+
+    /**
+     * Löscht alles, was ein Haushalt hier abgelegt hat. Bei selbst angemeldeten bleibt ein Vermerk, damit seine übrigen
+     * Geräte davon erfahren und nicht alles wieder hochladen.
+     */
+    fun erase(household: String): Boolean = lock.withLock {
+        val h = households[household] ?: return false
+        h.dissolved?.let { throw GoneException(it) }
+        clear(household, h)
+        if (h.access == null) forget(household) else { File(File(root, household), GONE).writeText(""); h.goneAt = now() }
+        changed(h)
+        true
+    }
+
+    private fun clear(household: String, h: Household) {
+        h.entries.keys.toList().forEach { file(household, it).delete() }
+        total -= h.bytes
+        h.entries.clear()
+    }
+
+    enum class Dissolution { OK, /** Von wem diese Party ist, weiß der Server nicht. Er löscht dann nichts. */ UNMARKED, WRONG }
+
+    /**
+     * Löst eine Party für alle auf, wenn [secret] zum Kennzeichen aus der Anmeldung passt. Alle Stände verschwinden sofort. Übrig
+     * bleibt ein Vermerk mit dem Geheimnis, bis alle Geräte die Party ohnehin selbst gelöscht haben.
+     */
+    fun dissolve(household: String, secret: String): Dissolution = lock.withLock {
+        val h = households[household] ?: return Dissolution.UNMARKED
+        h.dissolved?.let { throw GoneException(it) }
+        val owner = h.owner ?: return Dissolution.UNMARKED
+        if (!SECRET.matches(secret) || !MessageDigest.isEqual(markOf(secret).toByteArray(), owner.toByteArray())) return Dissolution.WRONG
+        // Zuerst der Vermerk: Geht danach der Strom aus, räumt der nächste Start den Rest weg.
+        val note = File(File(root, household), DISSOLVED)
+        note.outputStream().use { it.write(secret.toByteArray()); it.fd.sync() }
+        h.dissolved = secret
+        clear(household, h)
+        h.goneAt = null; File(File(root, household), GONE).delete()
+        changed(h)
+        Dissolution.OK
+    }
+
+    private fun forget(household: String) {
+        households.remove(household)
+        val dir = File(root, household)
+        File(dir, ACCESS).delete(); File(dir, GONE).delete(); File(dir, UNTIL).delete(); File(dir, OWNER).delete(); File(dir, DISSOLVED).delete()
+        dir.delete()
+    }
+
+    /**
+     * Entfernt Stände von Geräten, die sich lange nicht gemeldet haben, und Anmeldungen, denen nie etwas folgte.
+     * Ein lebendes Gerät meldet sich einfach neu an und lädt seinen Stand wieder hoch.
+     */
+    fun prune(olderThanMs: Long, blocked: Set<String> = emptySet()): Int = lock.withLock {
+        val limit = now() - olderThanMs
+        blocked.forEach { b -> if (households[b]?.entries?.isNotEmpty() == true) erase(b) }
+        // Ein Tag Luft, damit auch Geräte mit falscher Uhr noch das Letzte mitbekommen.
+        val over = households.filter { (id, h) -> id !in blocked && h.until?.let { it + PARTY_GRACE_MS < now() } == true }
+        for ((id, h) in over) {
+            if (h.entries.isNotEmpty()) { clear(id, h); changed(h) }
+            // Wer sie angelegt hat, kann sie auch jetzt noch auflösen. So lange weiß der Server, dass es sie gab.
+            if (h.owner == null || h.until!! + PARTY_NOTE_MS < now()) forget(id)
+        }
+        val old = households.flatMap { (id, h) -> h.entries.values.filter { it.updatedAt < limit }.map { id to it.device } }.count { (id, device) -> delete(id, device) }
+        households.filter { (id, h) -> id !in blocked && h.owner == null && h.entries.isEmpty() && (h.goneAt?.let { it < limit } ?: (h.accessAt < now() - UNUSED_MS)) }.keys.toList().forEach(::forget)
+        old
+    }
+
+    fun summary(): Pair<Int, Int> = lock.withLock { households.size to households.values.sumOf { it.entries.size } }
+
+    private fun changed(h: Household) {
+        h.revision++
+        h.changed.signalAll()
+    }
+
+    private fun file(household: String, device: String): File {
+        // Zweite Sicherung neben der Prüfung der Adresse: Namen dürfen nie aus dem Ordner herausführen.
+        require(HOUSEHOLD.matches(household) && DEVICE.matches(device))
+        return File(File(root, household), "$device.bin")
+    }
+
+    private fun version(data: ByteArray) =
+        MessageDigest.getInstance("SHA-256").digest(data).take(12).joinToString("") { "%02x".format(it) }
+
+    companion object {
+        val HOUSEHOLD = Regex("[0-9a-f]{12}")
+        val DEVICE = Regex("[A-Za-z0-9-]{1,64}")
+        private const val ACCESS = "access"
+        private const val GONE = "gone"
+        private const val UNTIL = "until"
+        private const val OWNER = "owner"
+        private const val DISSOLVED = "dissolved"
+        val MARK = Regex("[0-9a-f]{64}")
+        val SECRET = Regex("[A-Za-z0-9_-]{43}")
+
+        /** Muss dasselbe ergeben wie `PartyOwner.mark` in der App. Diese Zeichenkette nie ändern. */
+        fun markOf(secret: String): String = Auth.hash("pelmut-party-owner-v1:$secret".toByteArray())
+
+        /** Sieben Tage nach dem Ende hat jedes Gerät die Party gelöscht, dazu ein Tag Luft für falsche Uhren. */
+        const val PARTY_NOTE_MS = 8 * 86_400_000L
+        const val MAX_PARTY_MS = 32 * 86_400_000L
+        const val PARTY_GRACE_MS = 86_400_000L
+        private const val UNUSED_MS = 86_400_000L
+    }
+}

@@ -1,0 +1,38 @@
+# Prüft jede Änderung. Steht in VERSION eine neue Nummer, entsteht daraus ein Release mit fertigem Paket.
+name: Server
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  pruefen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21 }
+      - run: ./gradlew test bundle --console=plain
+      - run: |
+          cp .env.example .env
+          docker compose up -d --build
+          for i in $(seq 30); do curl -fs http://127.0.0.1:47480/v1/health && exit 0; sleep 2; done
+          docker compose logs; exit 1
+  release:
+    if: github.event_name == 'push'
+    needs: pruefen
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21 }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          v=$(cat VERSION)
+          if gh release view "v$v" > /dev/null 2>&1; then echo "$v gibt es schon"; exit 0; fi
+          ./gradlew bundle --console=plain
+          awk -v v="## $v" '$0 == v { an = 1; next } /^## / { an = 0 } an' CHANGELOG.md > notizen.md
+          gh release create "v$v" "build/dist/pelmut-server-$v.tar.gz" --target "$GITHUB_SHA" --title "Pelmut-Server $v" --notes-file notizen.md

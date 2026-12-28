@@ -1,0 +1,31 @@
+# Pelmut-Server. Starten:       docker compose up -d
+#                Aktualisieren: docker compose pull && docker compose up -d
+# Anleitung: docs/SELBST-HOSTEN.md, Einstellungen: .env (Vorlage: .env.example)
+name: pelmut
+services:
+  pelmut:
+    # „1“ holt alle Korrekturen und neuen Funktionen, die mit deinen Daten und Apps zusammenpassen.
+    image: ghcr.io/mobilai/pelmut-server:1
+    container_name: pelmut
+    restart: unless-stopped
+    ports:
+      # 127.0.0.1 = nur vom Server selbst erreichbar, für „tailscale serve“, einen Tunnel oder Caddy davor.
+      - "${PELMUT_BIND:-127.0.0.1}:47480:47480"
+    # Alles aus der .env gilt auch im Container, etwa PELMUT_MAX_DEVICES.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PELMUT_DATA: /data
+      PELMUT_PORT: 47480
+    volumes:
+      - pelmut-data:/data
+    # Der Dienst braucht keinerlei Sonderrechte.
+    read_only: true
+    tmpfs: /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+
+volumes:
+  pelmut-data:

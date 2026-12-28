@@ -1,0 +1,21 @@
+# Betrieb ohne Docker. Nach /etc/systemd/system/ kopieren, siehe docs/SELBST-HOSTEN.md
+[Unit]
+Description=Pelmut-Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Eigener Benutzer ohne Anmeldung, Daten unter /var/lib/pelmut
+DynamicUser=yes
+StateDirectory=pelmut
+Environment=PELMUT_DATA=/var/lib/pelmut
+#Environment=PELMUT_URL=https://server.mein-netz.ts.net
+ExecStart=/usr/bin/java -XX:+UseSerialGC -Xmx128m -jar /opt/pelmut/pelmut-server.jar
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

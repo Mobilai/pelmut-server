@@ -1,0 +1,5 @@
+# Statt des fertigen Images selbst bauen: docker compose -f compose.yaml -f compose.bauen.yaml up -d --build
+services:
+  pelmut:
+    image: pelmut-server
+    build: .
