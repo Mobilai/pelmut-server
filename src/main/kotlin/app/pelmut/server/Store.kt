@@ -233,8 +233,7 @@ class Store(
                 if (pending[key] !== data) {
                     temp.delete()
                     if (household !in households) target.parentFile.delete()
-                } else if (written.isSuccess) {
-                    move(temp, target)
+                } else if (written.isSuccess && runCatching { move(temp, target) }.isSuccess) {
                     forgetPending(household, device)
                 } else { temp.delete(); log("Ein Stand ließ sich nicht speichern, nächster Versuch folgt") }
             }

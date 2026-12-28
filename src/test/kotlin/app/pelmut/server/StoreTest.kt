@@ -90,4 +90,16 @@ class StoreTest {
         t += 3 * day; s.prune(180 * day); s.register(id(3), key, until = t + day)
         assertTrue(s.isParty(id(1))); assertNull(s.accessOf(id(2)))
     }
+
+    @Test
+    fun aFailedSaveIsTriedAgain() {
+        val s = Store(dir, 5, 5, { t }, saveAfterMs = 1000)
+        s.register(id(1), key); s.write(id(1), "a", bytes(10)); s.write(id(1), "b", bytes(20))
+        // Wo die Datei hin soll, liegt ein Ordner mit Inhalt: Das Umbenennen scheitert.
+        val block = File(File(dir, id(1)), "a.bin").apply { mkdirs() }; File(block, "x").writeText("x")
+        s.flush()
+        assertEquals(20, File(File(dir, id(1)), "b.bin").length()); assertEquals(10, s.read(id(1), "a")!!.size)
+        block.deleteRecursively(); s.flush()
+        assertEquals(10, File(File(dir, id(1)), "a.bin").length())
+    }
 }

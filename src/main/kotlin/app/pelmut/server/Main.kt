@@ -74,13 +74,16 @@ private fun serve(data: File, port: Int) {
         fail("Port $port ist schon belegt")
     }
     Runtime.getRuntime().addShutdownHook(Thread { server.stop(); store.flush() })
-    if (saveSeconds > 0) Thread { while (true) { Thread.sleep(saveSeconds * 1000L); store.flush() } }.apply { isDaemon = true }.start()
+    // Ein Fehler, etwa eine volle Platte, darf diese Läufe nicht beenden. Sonst speicherte und räumte bis zum Neustart niemand mehr auf.
+    if (saveSeconds > 0) Thread { while (true) { Thread.sleep(saveSeconds * 1000L); keepGoing("Speichern") { store.flush() } } }.apply { isDaemon = true }.start()
     var warned = 0L
     Thread {
         while (true) {
-            val n = store.prune(keepDays * 86_400_000L, guard?.blocked().orEmpty())
-            if (n > 0) log("$n verwaiste Geräte entfernt")
-            tight(data)?.let { if (System.currentTimeMillis() - warned > 86_400_000L) { warned = System.currentTimeMillis(); log(it) } }
+            keepGoing("Aufräumen") {
+                val n = store.prune(keepDays * 86_400_000L, guard?.blocked().orEmpty())
+                if (n > 0) log("$n verwaiste Geräte entfernt")
+                tight(data)?.let { if (System.currentTimeMillis() - warned > 86_400_000L) { warned = System.currentTimeMillis(); log(it) } }
+            }
             Thread.sleep(3_600_000L)
         }
     }.apply { isDaemon = true }.start()
@@ -90,6 +93,8 @@ private fun serve(data: File, port: Int) {
     if (open) log("Haushalte dürfen sich selbst anmelden")
     log("Zum Verbinden der App: Befehl „pelmut-server code“ im Container ausführen (ohne Docker: java -jar pelmut-server.jar code)")
 }
+
+private fun keepGoing(what: String, run: () -> Unit) { try { run() } catch (e: Exception) { log("$what hat nicht geklappt, nächster Versuch folgt: ${e::class.simpleName}") } }
 
 private const val MB = 1024L * 1024
 

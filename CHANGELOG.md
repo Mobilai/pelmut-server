@@ -6,6 +6,12 @@ Der Server zählt für sich. Eine neue Nummer gibt es nur, wenn sich an ihm etwa
 - **Zweite Stelle** (1.**1**.0): kann etwas Neues, das eine kommende App braucht. Vor der App einspielen.
 - **Erste Stelle** (**2**.0.0): spricht anders mit der App (`/v2` in den Adressen). Der alte Weg muss weiterlaufen, solange ältere Apps ihn nutzen.
 
+## 1.4.1
+
+- Schlägt das gesammelte Speichern oder das stündliche Aufräumen einmal fehl, steht das im Protokoll, und der nächste Versuch folgt von selbst. In seltenen Fällen lief beides bisher erst nach einem Neustart weiter.
+
+Kein Zeitdruck: App und Server vertragen sich in jeder Kombination ab 1.0.0.
+
 ## 1.4.0
 
 - **Partys im Voraus:** Ein Haushalt auf Zeit darf bis zu 215 Tage im Voraus enden statt 32, also sechs Monate Vorlauf und einen Monat Dauer. Merkmal `party-dates`. Liegt das Ende noch weiter weg, antwortet der Server mit 400 (`date`).
