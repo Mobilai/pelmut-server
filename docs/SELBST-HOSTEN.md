@@ -284,7 +284,8 @@ stattdessen „Dein Server“ wählen. Dann gilt:
 **Abschalten.** In Pelmut wieder den Pelmut-Server oder „Nur im selben WLAN“ wählen. Danach auf dem Server `docker compose down -v`,
 das löscht auch die abgelegten Kopien und das Passwort. Die Listen auf den Geräten bleiben. Denk auch an Tunnel oder Funnel.
 
-**Mehrere Haushalte** können sich einen Server teilen, etwa Freunde. Sie sehen voneinander nichts. Wer das Serverpasswort kennt,
+**Mehrere Haushalte** können sich einen Server teilen, etwa Freunde. In Pelmut gibt es dafür unter „Abgleich unterwegs“ den Knopf
+„Server teilen“ mit QR-Code und fertiger Nachricht. Die Haushalte sehen voneinander nichts. Wer das Serverpasswort kennt,
 könnte aber die abgelegten Stände anderer löschen oder überschreiben, also nur mit Leuten teilen, denen du vertraust.
 
 **Aufräumen.** Meldet sich ein Gerät 180 Tage lang nicht mit Änderungen, entfernt der Server dessen Kopie. Kommt es wieder,
