@@ -6,6 +6,17 @@ Der Server zählt für sich. Eine neue Nummer gibt es nur, wenn sich an ihm etwa
 - **Zweite Stelle** (1.**1**.0): kann etwas Neues, das eine kommende App braucht. Vor der App einspielen.
 - **Erste Stelle** (**2**.0.0): spricht anders mit der App (`/v2` in den Adressen). Der alte Weg muss weiterlaufen, solange ältere Apps ihn nutzen.
 
+## 1.4.0
+
+- **Partys im Voraus:** Ein Haushalt auf Zeit darf bis zu 215 Tage im Voraus enden statt 32, also sechs Monate Vorlauf und einen Monat Dauer. Merkmal `party-dates`. Liegt das Ende noch weiter weg, antwortet der Server mit 400 (`date`).
+- **Weniger Schreiben:** Geänderte Stände sammelt der Server bis zu fünf Minuten im Arbeitsspeicher und schreibt dann nur den neuesten. Das schont SSD und Speicherkarte. Abgeglichen wird trotzdem sofort. Beim Beenden speichert er alles. Fällt der Strom aus, laden die Geräte Fehlendes neu hoch. Abstand: `PELMUT_SAVE_SECONDS`, mit `0` schreibt er wie bisher sofort. Anmelden, Löschen und Auflösen stehen immer sofort auf der Platte.
+- **Mitwachsen:** `PELMUT_MAX_HOUSEHOLDS=auto` und `PELMUT_MAX_TOTAL_MB=auto` richten sich nach dem Platz. Ist nur noch ein Fünftel der Platte frei (auf großen Platten 2 GB), nimmt der Server keine neuen Haushalte auf, unter einem Zwanzigstel (512 MB) auch keine größeren Stände.
+- **Strengere Grenzen, nur für offene Server:** 10 statt 100 neue Haushalte je Anschluss und Tag (`PELMUT_NEW_PER_DAY`), davon höchstens 3 Partys (`PELMUT_NEW_PARTIES_PER_DAY`). Partys belegen zusammen höchstens ein Viertel (`PELMUT_PARTY_PERCENT`).
+- **`pelmut-server status`** zeigt Haushalte, Partys und freien Platz und warnt, wenn es eng wird. Die Warnung steht auch im Protokoll.
+- **`pelmut-server code`** nennt unter dem QR-Code auch den Link dazu.
+
+Kein Zeitdruck: App und Server vertragen sich in jeder Kombination ab 1.0.0.
+
 ## 1.3.0
 
 - Der Server ist jetzt Open Source, unter der AGPL-3.0: https://github.com/Mobilai/pelmut-server

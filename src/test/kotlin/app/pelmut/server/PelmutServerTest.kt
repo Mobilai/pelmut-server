@@ -45,7 +45,7 @@ class PelmutServerTest {
         val closed = server().health()
         assertEquals("""{"app":"pelmut-server","version":"9.9.9","api":1,"features":["guests","dissolve","party-devices"]}""", closed.body())
         assertEquals("9.9.9", closed.headers().firstValue("X-Pelmut-Server").get())
-        assertEquals("guests dissolve party-devices open", server(open = true).health().headers().firstValue("X-Pelmut-Features").get())
+        assertEquals("guests dissolve party-devices open party-dates", server(open = true).health().headers().firstValue("X-Pelmut-Features").get())
     }
 
     /** Daran erkennen es Apps, die es schon vor 1.3.0 gab. */

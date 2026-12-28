@@ -9,7 +9,9 @@ import java.io.File
 class Guard(
     /** Kopfzeile mit der Adresse des Geräts, wenn ein Dienst wie Cloudflare davor steht. Nur setzen, wenn niemand daran vorbeikommt. */
     val addressHeader: String? = null,
-    private val newPerDay: Int = 100,
+    private val newPerDay: Int = 10,
+    /** Davon höchstens so viele Partys. */
+    private val partiesPerDay: Int = 3,
     private val requestsPerMinute: Int = 300,
     private val blockedFile: File? = null,
     private val now: () -> Long = System::currentTimeMillis,
@@ -17,10 +19,12 @@ class Guard(
     private class Count(var since: Long, var n: Int = 0)
 
     private val registrations = HashMap<String, Count>()
+    private val parties = HashMap<String, Count>()
     private val requests = HashMap<String, Count>()
 
     /** Zählt eine neue Anmeldung. false = von dieser Adresse kamen heute schon genug. */
-    @Synchronized fun mayRegister(address: String): Boolean = registrations.allow(network(address), 86_400_000L, newPerDay)
+    @Synchronized fun mayRegister(address: String, party: Boolean = false): Boolean =
+        (!party || parties.allow(network(address), 86_400_000L, partiesPerDay)) && registrations.allow(network(address), 86_400_000L, newPerDay)
 
 
     /** Bei einer Party holen viele Geräte dieselbe Änderung ab. */

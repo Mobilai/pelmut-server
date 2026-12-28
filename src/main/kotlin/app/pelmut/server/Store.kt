@@ -15,6 +15,9 @@ data class Entry(val device: String, val version: String, val size: Long, val up
 
 class LimitException(message: String) : Exception(message)
 
+/** Das Ende der Party liegt weiter in der Zukunft, als der Server mitmacht. */
+class DateException : Exception()
+
 /** Der Haushalt hat seine Daten hier gelöscht. Seine Geräte sollen aufhören, statt sie wieder hochzuladen. */
 class GoneException(/** Gesetzt, wenn eine Party aufgelöst wurde: das offengelegte Geheimnis dessen, der sie angelegt hat. */ val secret: String? = null) : Exception()
 
@@ -26,15 +29,33 @@ class GoneException(/** Gesetzt, wenn eine Party aufgelöst wurde: das offengele
  */
 class Store(
     private val root: File,
+    /** [AUTO]: so viele, wie Platz haben. */
     private val maxHouseholds: Int,
     private val maxDevices: Int,
     private val now: () -> Long = System::currentTimeMillis,
-    /** Grenzen für alles zusammen und je Haushalt, in Byte. */
+    /** Grenzen für alles zusammen und je Haushalt, in Byte. [AUTO] für alles: wächst mit der Platte. */
     private val maxTotal: Long = Long.MAX_VALUE,
     private val maxPerHousehold: Long = Long.MAX_VALUE,
     /** Ein Haushalt mit Enddatum, etwa für eine Party, darf mehr Geräte haben. Dafür verschwindet er danach von selbst. */
     private val maxPartyDevices: Int = maxDevices,
+    /** Höchstens dieser Anteil gehört Partys. Sie sind schnell angelegt und sollen den Haushalten nie den Platz nehmen. */
+    private val partyShare: Double = 1.0,
+    /** So lange sammelt der Server geänderte Stände im Arbeitsspeicher, statt jeden gleich zu schreiben. 0 = sofort schreiben. */
+    private val saveAfterMs: Long = 0,
+    /** Mehr sammelt er nicht an, dann schreibt er doch sofort. */
+    private val maxPending: Long = Runtime.getRuntime().maxMemory() / 8,
+    private val disk: () -> Disk = { Disk(root.usableSpace, root.totalSpace) },
+    private val log: (String) -> Unit = {},
 ) {
+    /** Freier und gesamter Platz auf der Platte, in Byte. */
+    data class Disk(val free: Long, val size: Long) {
+        /** Ab hier nimmt ein mitwachsender Server keine neuen Haushalte mehr auf: ein Fünftel der Platte, auf großen genügen 2 GB. */
+        val keepForOld: Long get() = minOf(size / 5, 2048 * MB)
+        /** Und erst hier auch nichts Größeres von denen, die schon da sind. */
+        val keepFree: Long get() = minOf(size / 20, 512 * MB)
+        private companion object { const val MB = 1024L * 1024 }
+    }
+
     private inner class Household {
         val entries = sortedMapOf<String, Entry>()
         var revision = 0L
@@ -56,6 +77,10 @@ class Store(
     private val households = HashMap<String, Household>()
     private val appeared = lock.newCondition()!!
     private var total = 0L
+    /** Neue Stände, die noch nicht auf der Platte sind. Gehen sie bei einem Stromausfall verloren, laden die Geräte sie neu hoch. */
+    private val pending = LinkedHashMap<Pair<String, String>, ByteArray>()
+    private var pendingBytes = 0L
+    private val flushing = Any()
     /** Unterscheidet Serverstarts, damit wartende Geräte nach einem Neustart sofort neu nachsehen. */
     private val epoch = now().toString(36)
 
@@ -106,7 +131,9 @@ class Store(
             if (h.goneAt != null) { h.goneAt = null; File(File(root, household), GONE).delete() }
             return Registration.OK
         }
-        if (households.size >= maxHouseholds) throw LimitException("Dieser Server nimmt keine weiteren Haushalte auf")
+        if (until != null && until - now() > MAX_PARTY_MS) throw DateException()
+        val party = until != null && until > now()
+        room(party)
         onNew()
         households[household] = Household().also { h2 ->
             saveAccess(household, h2, key)
@@ -115,6 +142,23 @@ class Store(
         }
         Registration.OK
     }
+
+    /** Mit [AUTO] begrenzt nur noch der Arbeitsspeicher, denn von jedem Haushalt bleibt ein wenig darin. */
+    private val mostHouseholds: Int get() = if (maxHouseholds != AUTO) maxHouseholds else (Runtime.getRuntime().maxMemory() / 2 / HOUSEHOLD_RAM).toInt()
+
+    /** Ist noch Platz für einen neuen Haushalt? Wächst der Server mit, endet das früher als für die, die schon da sind: Ihr Abgleich geht vor. */
+    private fun room(party: Boolean) {
+        val full = households.size >= mostHouseholds || maxTotal == AUTO.toLong() && disk().let { it.free - pendingBytes < it.keepForOld }
+        if (full) throw LimitException("Dieser Server nimmt keine weiteren Haushalte auf")
+        if (party && partyShare < 1.0 && (parties().size >= maxOf(1.0, mostHouseholds * partyShare) || parties().sumOf { it.bytes } >= capacity() * partyShare)) throw LimitException("Für weitere Partys ist gerade kein Platz")
+    }
+
+    private fun parties() = households.values.filter { it.until != null && it.dissolved == null }
+
+    /** Wie viel alle zusammen belegen dürfen. */
+    private fun capacity(): Long = if (maxTotal != AUTO.toLong()) maxTotal else disk().let { total + maxOf(0L, it.free - pendingBytes - it.keepForOld) }
+
+    private fun fits(more: Long): Boolean = if (maxTotal != AUTO.toLong()) total + more <= maxTotal else disk().let { it.free - pendingBytes - more >= it.keepFree }
 
     private fun saveAccess(household: String, h: Household, key: String) {
         val file = File(File(root, household).apply { mkdirs() }, ACCESS)
@@ -141,31 +185,68 @@ class Store(
 
     /** Gelesen wird ohne Sperre. Weil Schreiben erst daneben ablegt und dann umbenennt, ist der Inhalt immer vollständig. */
     fun read(household: String, device: String): ByteArray? {
-        lock.withLock { check(households[household]); if (households[household]?.entries?.containsKey(device) != true) return null }
+        lock.withLock { check(households[household]); pending[household to device]?.let { return it }; if (households[household]?.entries?.containsKey(device) != true) return null }
         return try { file(household, device).readBytes() } catch (e: java.io.FileNotFoundException) { null } catch (e: java.nio.file.NoSuchFileException) { null }
     }
 
     fun write(household: String, device: String, data: ByteArray): Entry = lock.withLock {
         val existing = households[household]
         check(existing)
-        if (existing == null && households.size >= maxHouseholds) throw LimitException("Dieser Server nimmt keine weiteren Haushalte auf")
+        if (existing == null) room(party = false)
         if (existing != null && device !in existing.entries && existing.entries.size >= if (existing.until != null) maxPartyDevices else maxDevices) throw LimitException("Zu viele Geräte in diesem Haushalt")
         val more = data.size - (existing?.entries?.get(device)?.size ?: 0)
-        if (more > 0 && total + more > maxTotal) throw LimitException("Der Speicher des Servers ist voll")
+        if (more > 0 && !fits(more.toLong())) throw LimitException("Der Speicher des Servers ist voll")
         if (more > 0 && (existing?.bytes ?: 0) + more > maxPerHousehold) throw LimitException("Dieser Haushalt belegt zu viel Speicher")
+        if (more > 0 && partyShare < 1.0 && existing?.until != null && parties().sumOf { it.bytes } + more > capacity() * partyShare) throw LimitException("Partys belegen schon ihren ganzen Anteil am Speicher")
+        val later = saveAfterMs > 0 && pendingBytes + data.size <= maxPending
+        // Klappt das Schreiben nicht, gilt weiter der vorige Stand, auch wenn er erst im Arbeitsspeicher liegt.
+        if (!later) save(household, device, data)
+        forgetPending(household, device)
+        if (later) { pending[household to device] = data; pendingBytes += data.size }
+        val h = existing ?: Household().also { households[household] = it; appeared.signalAll() }
+        total += more
+        Entry(device, version(data), data.size.toLong(), now()).also { h.entries[device] = it; changed(h) }
+    }
+
+    private fun forgetPending(household: String, device: String) { pending.remove(household to device)?.let { pendingBytes -= it.size } }
+
+    private fun save(household: String, device: String, data: ByteArray) {
         val target = file(household, device)
         target.parentFile.mkdirs()
         // Erst daneben schreiben, dann umbenennen: Ein Stromausfall hinterlässt nie eine halbe Datei.
         val temp = File(target.parentFile, "$device.tmp")
         temp.outputStream().use { it.write(data); it.fd.sync() }
+        move(temp, target)
+    }
+
+    /**
+     * Schreibt Gesammeltes auf die Platte. Das langsame Schreiben läuft ohne Sperre, damit der Abgleich dabei nicht stockt. Erst das
+     * Umbenennen prüft, ob der Stand noch gilt: Inzwischen kann ein neuerer da sein, oder der Haushalt ist gelöscht.
+     */
+    fun flush() = synchronized(flushing) {
+        for ((key, data) in lock.withLock { pending.toList() }) {
+            val (household, device) = key
+            val target = file(household, device)
+            val temp = File(target.parentFile, "$device.neu.tmp")
+            val written = runCatching { target.parentFile.mkdirs(); temp.outputStream().use { it.write(data); it.fd.sync() } }
+            lock.withLock {
+                if (pending[key] !== data) {
+                    temp.delete()
+                    if (household !in households) target.parentFile.delete()
+                } else if (written.isSuccess) {
+                    move(temp, target)
+                    forgetPending(household, device)
+                } else { temp.delete(); log("Ein Stand ließ sich nicht speichern, nächster Versuch folgt") }
+            }
+        }
+    }
+
+    private fun move(temp: File, target: File) {
         try {
             Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } catch (e: AtomicMoveNotSupportedException) {
             Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
-        val h = existing ?: Household().also { households[household] = it; appeared.signalAll() }
-        total += more
-        Entry(device, version(data), data.size.toLong(), now()).also { h.entries[device] = it; changed(h) }
     }
 
     fun delete(household: String, device: String): Boolean = lock.withLock {
@@ -173,6 +254,7 @@ class Store(
         h.dissolved?.let { throw GoneException(it) }
         val old = h.entries.remove(device) ?: return false
         total -= old.size
+        forgetPending(household, device)
         file(household, device).delete()
         changed(h)
         // Eine Party mit Kennzeichen bleibt angemeldet. Sonst könnte ein Gast sie leeren und mit seinem eigenen neu anmelden.
@@ -194,7 +276,7 @@ class Store(
     }
 
     private fun clear(household: String, h: Household) {
-        h.entries.keys.toList().forEach { file(household, it).delete() }
+        h.entries.keys.toList().forEach { forgetPending(household, it); file(household, it).delete() }
         total -= h.bytes
         h.entries.clear()
     }
@@ -278,7 +360,11 @@ class Store(
 
         /** Sieben Tage nach dem Ende hat jedes Gerät die Party gelöscht, dazu ein Tag Luft für falsche Uhren. */
         const val PARTY_NOTE_MS = 8 * 86_400_000L
-        const val MAX_PARTY_MS = 32 * 86_400_000L
+        /** Bis zu sechs Monate vor der Party und einen Monat danach. */
+        const val MAX_PARTY_MS = 215 * 86_400_000L
+        /** Statt einer festen Grenze: Der Server wächst mit seinem Platz. */
+        const val AUTO = 0
+        private const val HOUSEHOLD_RAM = 8 * 1024L
         const val PARTY_GRACE_MS = 86_400_000L
         private const val UNUSED_MS = 86_400_000L
     }

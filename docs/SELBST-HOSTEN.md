@@ -288,6 +288,10 @@ das löscht auch die abgelegten Kopien und das Passwort. Die Listen auf den Ger�
 „Server teilen“ mit QR-Code und fertiger Nachricht. Die Haushalte sehen voneinander nichts. Wer das Serverpasswort kennt,
 könnte aber die abgelegten Stände anderer löschen oder überschreiben, also nur mit Leuten teilen, denen du vertraust.
 
+**SSD schonen.** Der Server sammelt Änderungen bis zu fünf Minuten im Arbeitsspeicher und schreibt dann nur den neuesten Stand. Eure Geräte
+merken davon nichts, sie bekommen jede Änderung sofort. Beim Beenden speichert er alles. Fällt der Strom aus, fehlen höchstens die letzten
+Minuten, und die Geräte laden sie beim nächsten Abgleich neu hoch.
+
 **Aufräumen.** Meldet sich ein Gerät 180 Tage lang nicht mit Änderungen, entfernt der Server dessen Kopie. Kommt es wieder,
 lädt es sie neu hoch.
 
@@ -300,21 +304,26 @@ lädt es sie neu hoch.
 | `PELMUT_BIND` | nur Compose: Adresse, auf der der Port offen ist | `127.0.0.1` |
 | `PELMUT_PORT` | Port des Servers | `47480` |
 | `PELMUT_DATA` | Datenordner | `/data`, sonst `data` |
-| `PELMUT_MAX_HOUSEHOLDS` | höchste Zahl an Haushalten | `20` |
+| `PELMUT_MAX_HOUSEHOLDS` | höchste Zahl an Haushalten. `auto`: so viele, wie Platz haben | `20` |
 | `PELMUT_MAX_DEVICES` | höchste Zahl an Geräten je Haushalt | `20` |
 | `PELMUT_MAX_PARTY_DEVICES` | dasselbe für Party-Haushalte, nur offen | `50` |
 | `PELMUT_MAX_MB` | größter erlaubter Datenstand | `16` |
 | `PELMUT_KEEP_DAYS` | so lange bleiben Stände stiller Geräte | `180` |
 | `PELMUT_MAX_HOUSEHOLD_MB` | Speicher je Haushalt | `320` |
-| `PELMUT_MAX_TOTAL_MB` | Speicher für alle zusammen | `2048` |
+| `PELMUT_MAX_TOTAL_MB` | Speicher für alle zusammen. `auto`: wächst mit der Platte. Ein Fünftel, höchstens 2 GB, bleibt für die Haushalte frei, die schon da sind | `2048` |
+| `PELMUT_SAVE_SECONDS` | so lange sammelt der Server Änderungen, bevor er sie schreibt. `0`: sofort | `300` |
 | `PELMUT_MAX_WAITING` | gleichzeitig geöffnete Apps | `200`, offen `5000` |
 | `PELMUT_OPEN` | `true`: Haushalte melden sich ohne Passwort selbst an. Nur für Server, die für alle gedacht sind | `false` |
-| `PELMUT_NEW_PER_DAY` | nur offen: neue Haushalte je Anschluss und Tag | `100` |
+| `PELMUT_NEW_PER_DAY` | nur offen: neue Haushalte je Anschluss und Tag | `10` |
+| `PELMUT_NEW_PARTIES_PER_DAY` | nur offen: davon höchstens so viele Partys | `3` |
+| `PELMUT_PARTY_PERCENT` | nur offen: Anteil an Plätzen und Speicher, den Partys höchstens belegen | `25` |
 | `PELMUT_IP_HEADER` | nur offen: Kopfzeile mit der Geräteadresse, bei Cloudflare `CF-Connecting-IP`. Nur setzen, wenn niemand am Dienst davor vorbeikommt | leer |
 
 Alle Variablen gehören in die Datei `.env`, danach `docker compose up -d`. Nur `PELMUT_DATA` und `PELMUT_PORT` sind im Container fest.
 
 ### Haushalte ansehen und sperren
+
+`pelmut-server status` zeigt auf einen Blick, wie viele Haushalte es gibt und wie viel Platz noch frei ist.
 
 `pelmut-server haushalte` zeigt je Haushalt Kennung, Geräte, Größe und letzten Zeitpunkt, nie den Inhalt. Auf einem offenen Server
 sperrt `pelmut-server sperren <Kennung>` einen Haushalt ohne Neustart und löscht seine Daten innerhalb einer Stunde.
@@ -365,7 +374,7 @@ Der Server ist ein Briefkasten ohne eigene Logik. Er steht unter der AGPL-3.0 (D
 | `GET /v1/households/<h>/devices` | Liste der Stände. Mit `?rev=…&wait=40` wartet sie auf eine Änderung |
 | `GET`, `PUT`, `DELETE /v1/households/<h>/devices/<d>` | Stand holen, ablegen, entfernen |
 | `DELETE /v1/households/<h>` | alles von diesem Haushalt entfernen. Eine Party mit Kennzeichen löst nur auf, wer im Inhalt das Geheimnis dazu schickt, sonst kommt 403. Danach antwortet jede Anfrage mit 410 und `{"error":"gone","secret":"…"}`, bis acht Tage nach dem Ende |
-| `PUT /v1/households/<h>/access` | nur offen: Haushalt mit eigenem Schlüssel (64 Hexzeichen im Inhalt) anmelden, unterschrieben mit diesem Schlüssel. Mit `?until=<Sekunden seit 1970>` (höchstens 32 Tage voraus) ein Haushalt auf Zeit: mehr Geräte, die Stände sind einen Tag nach dem Ende gelöscht. Mit `&owner=<64 Hexzeichen>` dazu das Kennzeichen dessen, der die Party angelegt hat: `SHA-256("pelmut-party-owner-v1:" + Geheimnis)`. Beides zählt nur bei der ersten Anmeldung |
+| `PUT /v1/households/<h>/access` | nur offen: Haushalt mit eigenem Schlüssel (64 Hexzeichen im Inhalt) anmelden, unterschrieben mit diesem Schlüssel. Mit `?until=<Sekunden seit 1970>` (höchstens 215 Tage voraus, sonst kommt 400) ein Haushalt auf Zeit: mehr Geräte, die Stände sind einen Tag nach dem Ende gelöscht. Mit `&owner=<64 Hexzeichen>` dazu das Kennzeichen dessen, der die Party angelegt hat: `SHA-256("pelmut-party-owner-v1:" + Geheimnis)`. Beides zählt nur bei der ersten Anmeldung |
 
 Jede Anfrage außer `health` trägt `X-Pelmut-Time` (Sekunden seit 1970), `X-Pelmut-Hash` (SHA-256 des Inhalts) und `X-Pelmut-Auth`:
 HMAC-SHA256 über Methode, Pfad samt Suchteil, Zeit und Hash, getrennt durch Zeilenumbrüche. Schlüssel ist
@@ -380,6 +389,7 @@ Jede Antwort nennt ab 1.3.0 in `X-Pelmut-Server` die Version und in `X-Pelmut-Fe
 | `dissolve` | Partys lassen sich für alle auflösen |
 | `party-devices` | mehr Geräte in Party-Haushalten |
 | `open` | Haushalte melden sich ohne Passwort selbst an |
+| `party-dates` | Partys lassen sich bis zu sechs Monate im Voraus anlegen |
 
 Eine App soll nach dem Namen fragen, nicht nach der Version. Fehlt einer, läuft der Abgleich ohne diese Funktion weiter. Namen werden nie geändert.
 

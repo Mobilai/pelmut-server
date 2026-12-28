@@ -44,8 +44,9 @@ class PelmutServer(
     /** Wer auf Änderungen wartet, belegt kaum etwas und zählt deshalb getrennt. */
     private val waiting = Semaphore(maxWaiting)
     private var lastDenied = 0L
+    private var lastOften = 0L
     /** Was dieser Server kann. Die App fragt danach und nicht nach der Nummer. Neues hinten anfügen, nie etwas umbenennen. */
-    private val features = listOfNotNull("guests", "dissolve", "party-devices", "open".takeIf { guard != null })
+    private val features = listOfNotNull("guests", "dissolve", "party-devices", "open".takeIf { guard != null }, "party-dates".takeIf { guard != null })
 
     val port: Int get() = http.address.port
 
@@ -176,10 +177,16 @@ class PelmutServer(
         }
         val from = sender(ex, g)
         val query = query(ex)
+        val until = query["until"]?.takeIf { it.length <= 11 }?.toLongOrNull()?.times(1000)
         val result = try {
-            store.register(household, key, claim = operator, until = query["until"]?.takeIf { it.length <= 11 }?.toLongOrNull()?.times(1000), owner = query["owner"]) { if (!g.mayRegister(from)) throw TooOftenException() }
+            store.register(household, key, claim = operator, until = until, owner = query["owner"]) { if (!g.mayRegister(from, party = until != null)) throw TooOftenException() }
         } catch (e: TooOftenException) {
+            val t = System.currentTimeMillis()
+            if (t - lastOften > 3_600_000) { lastOften = t; log("Von einem Anschluss kamen heute zu viele neue Haushalte") }
             return reply(ex, 429, error("often"))
+        } catch (e: DateException) {
+            // Stillschweigend ohne Ende anmelden hieße, die Party nie zu löschen.
+            return reply(ex, 400, error("date"))
         }
         if (result == Store.Registration.OK) reply(ex, 200, "{}") else reply(ex, 409, error("taken"))
     }

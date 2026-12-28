@@ -25,6 +25,9 @@ private fun number(name: String, default: Int, range: IntRange): Int {
     return text.toIntOrNull()?.takeIf { it in range } ?: fail("$name muss eine Zahl von ${range.first} bis ${range.last} sein, nicht „$text“")
 }
 
+/** Wie [number], „auto“ heißt: Der Server richtet sich nach dem Platz auf der Platte. */
+private fun numberOrAuto(name: String, default: Int, range: IntRange): Int = if (env(name) == "auto") Store.AUTO else number(name, default, range)
+
 private fun fail(message: String): Nothing {
     System.err.println("Pelmut-Server: $message")
     exitProcess(1)
@@ -43,9 +46,10 @@ fun main(args: Array<String>) {
         "code" -> showCode(data)
         "health" -> exitProcess(if (healthy(port)) 0 else 1)
         "haushalte" -> households(data)
+        "status" -> status(data)
         "sperren" -> block(data, args.getOrNull(1), true)
         "freigeben" -> block(data, args.getOrNull(1), false)
-        else -> fail("Unbekannter Befehl „${args[0]}“. Es gibt: code, health, haushalte, sperren, freigeben, oder ohne Angabe den Server starten")
+        else -> fail("Unbekannter Befehl „${args[0]}“. Es gibt: code, status, health, haushalte, sperren, freigeben, oder ohne Angabe den Server starten")
     }
 }
 
@@ -53,25 +57,30 @@ private fun serve(data: File, port: Int) {
     // Schutz gegen Verbindungen, die absichtlich langsam senden. Muss vor dem ersten HttpServer gesetzt sein.
     System.setProperty("sun.net.httpserver.maxReqTime", "60")
     val password = password(data)
+    val saveSeconds = number("PELMUT_SAVE_SECONDS", 300, 0..3600)
     val store = try {
-        Store(File(data, "households"), number("PELMUT_MAX_HOUSEHOLDS", 20, 1..100_000), number("PELMUT_MAX_DEVICES", 20, 1..1000),
-            maxTotal = number("PELMUT_MAX_TOTAL_MB", 2048, 1..10_000_000) * MB, maxPerHousehold = number("PELMUT_MAX_HOUSEHOLD_MB", 320, 1..100_000) * MB, maxPartyDevices = number("PELMUT_MAX_PARTY_DEVICES", 50, 1..1000))
+        Store(File(data, "households"), numberOrAuto("PELMUT_MAX_HOUSEHOLDS", 20, 1..100_000), number("PELMUT_MAX_DEVICES", 20, 1..1000),
+            maxTotal = numberOrAuto("PELMUT_MAX_TOTAL_MB", 2048, 1..10_000_000) * MB, maxPerHousehold = number("PELMUT_MAX_HOUSEHOLD_MB", 320, 1..100_000) * MB, maxPartyDevices = number("PELMUT_MAX_PARTY_DEVICES", 50, 1..1000),
+            partyShare = number("PELMUT_PARTY_PERCENT", 25, 1..100) / 100.0, saveAfterMs = saveSeconds * 1000L, log = ::log)
     } catch (e: IllegalStateException) {
         fail("${e.message}. Gehört der Datenordner dem Benutzer, unter dem der Server läuft?")
     }
     val open = when (env("PELMUT_OPEN")) { null, "false" -> false; "true" -> true; else -> fail("PELMUT_OPEN muss true oder false sein") }
-    val guard = if (open) Guard(env("PELMUT_IP_HEADER"), number("PELMUT_NEW_PER_DAY", 100, 1..100_000), blockedFile = blocked(data)) else null
+    val guard = if (open) Guard(env("PELMUT_IP_HEADER"), number("PELMUT_NEW_PER_DAY", 10, 1..100_000), number("PELMUT_NEW_PARTIES_PER_DAY", 3, 1..100_000), blockedFile = blocked(data)) else null
     val keepDays = number("PELMUT_KEEP_DAYS", 180, 7..3650)
     val server = try {
         PelmutServer(store, Auth(password), port, version, number("PELMUT_MAX_MB", 16, 1..64) * 1024 * 1024, ::log, guard, number("PELMUT_MAX_WAITING", if (open) 5000 else 200, 1..100_000))
     } catch (e: java.net.BindException) {
         fail("Port $port ist schon belegt")
     }
-    Runtime.getRuntime().addShutdownHook(Thread { server.stop() })
+    Runtime.getRuntime().addShutdownHook(Thread { server.stop(); store.flush() })
+    if (saveSeconds > 0) Thread { while (true) { Thread.sleep(saveSeconds * 1000L); store.flush() } }.apply { isDaemon = true }.start()
+    var warned = 0L
     Thread {
         while (true) {
             val n = store.prune(keepDays * 86_400_000L, guard?.blocked().orEmpty())
             if (n > 0) log("$n verwaiste Geräte entfernt")
+            tight(data)?.let { if (System.currentTimeMillis() - warned > 86_400_000L) { warned = System.currentTimeMillis(); log(it) } }
             Thread.sleep(3_600_000L)
         }
     }.apply { isDaemon = true }.start()
@@ -97,6 +106,31 @@ private fun households(data: File) {
         val last = f.maxOfOrNull { it.lastModified() }?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString() } ?: "-"
         println("%s %7d %8d  %s%s".format(d.name, f.size, f.sumOf { it.length() } / 1024, last, if (d.name in off) "  gesperrt" else ""))
     }
+}
+
+/** Warnung, bevor der Platz knapp wird. */
+private fun tight(data: File): String? {
+    val d = Store.Disk(data.usableSpace, data.totalSpace)
+    return when {
+        d.size <= 0 -> null
+        d.free < d.keepFree -> "Die Platte ist voll. Mit „auto“ nimmt der Server keine größeren Stände mehr an, bitte vergrößern"
+        d.free < d.keepForOld -> "Nur noch ${d.free / MB} MB frei. Mit „auto“ nimmt der Server keine neuen Haushalte mehr auf, bitte vergrößern"
+        d.free < d.keepForOld * 3 / 2 -> "Der Platz wird knapp: ${d.free / MB} MB frei. Unter ${d.keepForOld / MB} MB nimmt der Server mit „auto“ keine neuen Haushalte mehr auf"
+        else -> null
+    }
+}
+
+/** Auf einen Blick: Läuft er, wie voll ist er? */
+private fun status(data: File) {
+    val all = File(data, "households").listFiles { f -> f.isDirectory && Store.HOUSEHOLD.matches(f.name) }.orEmpty()
+    val states = all.flatMap { d -> d.listFiles { f -> f.name.endsWith(".bin") }.orEmpty().toList() }
+    println("Fassung:   $version, ${if (healthy(number("PELMUT_PORT", PelmutServer.DEFAULT_PORT, 1..65535))) "läuft" else "antwortet nicht"}")
+    println("Haushalte: ${all.size}, davon ${all.count { File(it, "until").exists() }} Partys")
+    println("Geräte:    ${states.size}")
+    println("Belegt:    ${states.sumOf { it.length() } / 1024} kB")
+    println("Platte:    ${data.usableSpace / MB} von ${data.totalSpace / MB} MB frei")
+    println(tight(data) ?: "Es ist genug Platz.")
+    println("Neues steht hier nach einigen Minuten, so lange sammelt der Server.")
 }
 
 private fun block(data: File, id: String?, on: Boolean) {
@@ -144,6 +178,8 @@ private fun showCode(data: File) {
     }
     println("\nIn Pelmut: Einstellungen → Daten und Abgleich → Server → Eigener Server → QR-Code scannen\n")
     println(qr("pelmut-server\n$url\n$password"))
+    println("\nOder diesen Link auf dem Handy öffnen (ab App 0.26.3). Er enthält das Passwort, gib ihn nur an Leute weiter, denen du vertraust:\n")
+    println("https://pelmut.app/verbinden#" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("$url\n$password".toByteArray()))
 }
 
 /** QR-Code aus halben Blöcken, damit er im Terminal quadratisch bleibt. Hell auf dunklem Grund umgekehrt gezeichnet. */
