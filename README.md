@@ -10,6 +10,8 @@ damit der Abgleich auch unterwegs klappt. Lesen kann er sie nicht.
   den eigenen.
 - **Klein.** Ein Programm ohne Datenbank, 256 MB Arbeitsspeicher genügen. Läuft auf x86 und auf ARM mit 64 Bit, etwa einem Raspberry Pi.
 
+Kurz erklärt auf der Webseite: [einrichten](https://pelmut.app/installieren#server) und [was der Server sieht](https://pelmut.app/server).
+
 ## In fünf Minuten ausprobieren
 
 Du brauchst Docker mit Compose ab Version 2.24 ([so bekommst du es](docs/SELBST-HOSTEN.md#3-server-installieren)). In diesem Ordner, je nach System mit `sudo` vor `docker`:

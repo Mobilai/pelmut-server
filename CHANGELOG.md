@@ -8,6 +8,7 @@ Der Server zählt für sich. Eine neue Nummer gibt es nur, wenn sich an ihm etwa
 
 ## 1.3.0
 
+- Der Server ist jetzt Open Source, unter der AGPL-3.0: https://github.com/Mobilai/pelmut-server
 - Der Server nennt seine Version und was er kann, in `/v1/health` und in jeder Antwort (`X-Pelmut-Server`, `X-Pelmut-Features`). Die bisherigen Kopfzeilen bleiben, ältere Apps merken nichts davon.
 - Er lässt sich ohne das übrige Projekt bauen und prüfen, auch als Image für x86 und ARM mit 64 Bit.
 - `compose.yaml` erwartet ein fertiges Image. Selbst bauen geht mit `-f compose.yaml -f compose.bauen.yaml`. Alle Einstellungen aus der `.env` gelten jetzt auch im Container.
