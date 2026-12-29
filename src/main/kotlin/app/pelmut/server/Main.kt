@@ -56,6 +56,11 @@ fun main(args: Array<String>) {
 private fun serve(data: File, port: Int) {
     // Schutz gegen Verbindungen, die absichtlich langsam senden. Muss vor dem ersten HttpServer gesetzt sein.
     System.setProperty("sun.net.httpserver.maxReqTime", "60")
+    // Und gegen solche, die ihre Antwort nie abholen. Die Zeit zählt ab der Anfrage, also samt den bis zu 50 Sekunden Warten auf eine Änderung.
+    System.setProperty("sun.net.httpserver.maxRspTime", "240")
+    // Beim Lesen und Senden hält der HTTP-Server von Java 21 auch leichte Threads fest (behoben ab Java 24). Von Haus aus gibt es dafür nur so viele
+    // Träger wie Prozessorkerne: Zwei Handys mit schlechtem Netz brächten einen kleinen Server für alle zum Stehen. Angelegt werden sie erst bei Bedarf.
+    for (k in listOf("parallelism", "maxPoolSize")) System.setProperty("jdk.virtualThreadScheduler.$k", "$CARRIERS")
     val password = password(data)
     val saveSeconds = number("PELMUT_SAVE_SECONDS", 300, 0..3600)
     val store = try {
@@ -94,9 +99,10 @@ private fun serve(data: File, port: Int) {
     log("Zum Verbinden der App: Befehl „pelmut-server code“ im Container ausführen (ohne Docker: java -jar pelmut-server.jar code)")
 }
 
-private fun keepGoing(what: String, run: () -> Unit) { try { run() } catch (e: Exception) { log("$what hat nicht geklappt, nächster Versuch folgt: ${e::class.simpleName}") } }
+private fun keepGoing(what: String, run: () -> Unit) { try { run() } catch (e: Throwable) { log("$what hat nicht geklappt, nächster Versuch folgt: ${e::class.simpleName}") } }
 
 private const val MB = 1024L * 1024
+private const val CARRIERS = 128
 
 private fun blocked(data: File) = File(data, "blocked")
 

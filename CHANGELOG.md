@@ -6,6 +6,16 @@ Der Server zählt für sich. Eine neue Nummer gibt es nur, wenn sich an ihm etwa
 - **Zweite Stelle** (1.**1**.0): kann etwas Neues, das eine kommende App braucht. Vor der App einspielen.
 - **Erste Stelle** (**2**.0.0): spricht anders mit der App (`/v2` in den Adressen). Der alte Weg muss weiterlaufen, solange ältere Apps ihn nutzen.
 
+## 1.4.2
+
+- **Langsame Geräte halten niemanden mehr auf.** Schon zwei Handys mit schlechtem Netz konnten einen kleinen Server für alle anderen anhalten, bis ihre Übertragung fertig war.
+- **Fester Speicherbedarf:** Kommen viele große Stände zugleich an, bittet der Server um Geduld, statt ohne Arbeitsspeicher dazustehen. Hinaus gehen sie Stück für Stück.
+- Ein Haushalt darf höchstens 32 Anfragen zugleich offen haben. Wartende Apps zählen nicht mit.
+- Nur für offene Server: Die Grenze für neue Haushalte je Anschluss lässt sich mit IPv6 nicht mehr umgehen.
+- `README.md` und `CHANGELOG.md` liegen jetzt auch im fertigen Paket.
+
+Bitte bald einspielen, vor allem, wenn der Server aus dem Internet erreichbar ist. Die App braucht dafür kein Update.
+
 ## 1.4.1
 
 - Schlägt das gesammelte Speichern oder das stündliche Aufräumen einmal fehl, steht das im Protokoll, und der nächste Versuch folgt von selbst. In seltenen Fällen lief beides bisher erst nach einem Neustart weiter.

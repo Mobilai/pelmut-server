@@ -80,4 +80,44 @@ class PelmutServerTest {
         for (d in listOf("a", "b")) assertEquals(200, s.ask("PUT", "/v1/households/$home/devices/$d", ByteArray(5)).statusCode())
         assertEquals(507, s.ask("PUT", "/v1/households/$home/devices/c", ByteArray(5)).statusCode())
     }
+
+    /** Stände kommen in Blöcken an und gehen in Blöcken hinaus. Auch genau an der Grenze darf nichts fehlen. */
+    @Test
+    fun largeStatesSurviveUnchanged() {
+        val s = server(maxBytes = 200_000)
+        for (size in listOf(0, 1, 32_767, 32_768, 32_769, 65_536, 200_000)) {
+            val data = ByteArray(size) { (it * 31).toByte() }
+            assertEquals(200, s.ask("PUT", "/v1/households/$home/devices/a", data).statusCode(), "$size")
+            assertContentEquals(data, s.ask("GET", "/v1/households/$home/devices/a").body(), "$size")
+        }
+        assertEquals(413, s.ask("PUT", "/v1/households/$home/devices/a", ByteArray(200_001)).statusCode())
+    }
+
+    /** Geräte mit schlechtem Netz halten niemanden auf, und ein Haushalt allein kann den Server nicht belegen. */
+    @Test
+    fun slowDevicesDoNotStopTheOthers() {
+        val s = server(maxBytes = 1_000_000)
+        val path = "/v1/households/$home/devices/a"; val time = System.currentTimeMillis() / 1000; val hash = hex(sha(ByteArray(500_000)))
+        val key = SecretKeySpec(sha("pelmut-server-v1:$password".toByteArray()), "HmacSHA256")
+        val auth = hex(Mac.getInstance("HmacSHA256").apply { init(key) }.doFinal("PUT\n$path\n$time\n$hash".toByteArray()))
+        val slow = List(80) {
+            java.net.Socket("127.0.0.1", s.port).apply { getOutputStream().run { write("PUT $path HTTP/1.1\r\nHost: x\r\nContent-Length: 500000\r\nX-Pelmut-Time: $time\r\nX-Pelmut-Hash: $hash\r\nX-Pelmut-Auth: $auth\r\n\r\nab".toByteArray()); flush() } }
+        }
+        try {
+            Thread.sleep(500); val before = System.nanoTime()
+            assertEquals(200, s.health().statusCode())
+            assertEquals(200, s.ask("PUT", "/v1/households/ba9876543210/devices/x", ByteArray(9)).statusCode())
+            assertTrue(System.nanoTime() - before < 2_000_000_000L, "Andere müssen warten")
+        } finally { slow.forEach { it.close() } }
+    }
+
+    /** Hinter einem IPv6-Anschluss stecken oft Hunderte Netze. */
+    @Test
+    fun oneConnectionCannotRegisterWithoutEnd() {
+        val g = Guard(newPerDay = 2)
+        assertEquals(listOf(true, true, false), List(3) { g.mayRegister("2001:db8:1:1::$it") })
+        assertEquals(20 - 2, (2..200).count { g.mayRegister("2001:db8:1:${it.toString(16)}::1") })
+        assertTrue(g.mayRegister("2001:db8:2:1::1"), "Ein anderer Anschluss")
+        assertEquals(listOf(true, true, false), List(3) { g.mayRegister("192.0.2.7") })
+    }
 }

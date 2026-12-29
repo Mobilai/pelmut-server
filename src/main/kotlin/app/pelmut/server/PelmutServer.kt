@@ -39,11 +39,18 @@ class PelmutServer(
     /** Ab Java 21 leichte Threads: Jede geöffnete App hält eine Anfrage offen, und das können Tausende sein. */
     private val pool: ExecutorService = runCatching { Executors::class.java.getMethod("newVirtualThreadPerTaskExecutor").invoke(null) as ExecutorService }
         .getOrElse { Executors.newCachedThreadPool { r -> Thread(r, "pelmut-http").apply { isDaemon = true } } }
-    /** Begrenzt gleichzeitige Anfragen, damit niemand den Speicher füllt. */
+    /** Begrenzt, wie viele Anfragen zugleich rechnen. Wer auf ein langsames Gerät wartet, gibt seinen Platz so lange ab, siehe [aside]. */
     private val slots = Semaphore(MAX_PARALLEL)
+    /** So viele Anfragen darf ein Haushalt zugleich offen haben. Sonst könnte ein einzelner alle anderen aussperren. */
+    private val shares = java.util.concurrent.ConcurrentHashMap<String, Semaphore>()
+    /** Speicher für Stände, die gerade ankommen, in Blöcken von [CHUNK]. Gezählt wird, was wirklich da ist, nicht was angekündigt wurde. */
+    private val memory = Semaphore((Runtime.getRuntime().maxMemory() / 8 / CHUNK).toInt())
+    /** Sehr große kommen nacheinander dran. Sonst hielte jeder ein Stück vom Speicher fest, und keiner würde fertig. */
+    private val large = Semaphore(maxOf(1, (Runtime.getRuntime().maxMemory() / 8 / maxBytes).toInt()))
     /** Wer auf Änderungen wartet, belegt kaum etwas und zählt deshalb getrennt. */
     private val waiting = Semaphore(maxWaiting)
     private var lastDenied = 0L
+    private var lastLimit = 0L
     private var lastOften = 0L
     /** Was dieser Server kann. Die App fragt danach und nicht nach der Nummer. Neues hinten anfügen, nie etwas umbenennen. */
     private val features = listOfNotNull("guests", "dissolve", "party-devices", "open".takeIf { guard != null }, "party-dates".takeIf { guard != null })
@@ -62,7 +69,13 @@ class PelmutServer(
                     runCatching { reply(ex, 410, e.secret?.let { """{"error":"gone","secret":"$it"}""" } ?: error("gone")) }
                 } catch (e: LimitException) {
                     runCatching { reply(ex, 507, error("limit")) }
-                    log("Abgelehnt: ${e.message}")
+                    val t = System.currentTimeMillis()
+                    if (t - lastLimit > 60_000) { lastLimit = t; log("Abgelehnt: ${e.message}") }
+                } catch (e: BusyException) {
+                    runCatching { reply(ex, 503, error("busy")) }
+                } catch (e: OutOfMemoryError) {
+                    runCatching { reply(ex, 503, error("busy")) }
+                    log("Zu wenig Arbeitsspeicher für eine Anfrage")
                 } catch (e: java.io.IOException) {
                     // Gegenstelle weg oder Platte voll. Nur Letzteres ist unser Problem.
                     if (e.message?.contains("space", ignoreCase = true) == true) log("Kein Speicherplatz mehr")
@@ -114,7 +127,53 @@ class PelmutServer(
         val household = m.groupValues[1]
         val whole = m.groupValues[2].isEmpty()
         val device = m.groupValues[3].ifEmpty { null }
-        if (guard?.mayAsk(household, store.isParty(household)) == false) return reply(ex, 429, error("often"))
+        if (guard?.mayAsk(household, store.isParty(household)) == false) { discard(ex); return reply(ex, 429, error("often")) }
+        val share = shares.computeIfAbsent(household) { Semaphore(MAX_PER_HOUSEHOLD) }
+        if (!aside { share.tryAcquire(2, TimeUnit.SECONDS) }) { discard(ex); return reply(ex, 503, error("busy")) }
+        try { serve(ex, method, household, whole, device, bodyHash, share) } finally {
+            share.release()
+            // Kommt genau jetzt eine Anfrage dazu, darf der Haushalt kurz etwas mehr. Das schadet nicht.
+            if (share.availablePermits() == MAX_PER_HOUSEHOLD) shares.remove(household, share)
+        }
+    }
+
+    /** Wartet auf das Netz, ohne anderen den Platz wegzunehmen. */
+    private inline fun <T> aside(wait: () -> T): T {
+        slots.release()
+        try { return wait() } finally { slots.acquireUninterruptibly() }
+    }
+
+    /** Holt den Rest ab. Schlösse der Server die Verbindung vorher, käme beim Gerät statt der Begründung nur ein Abbruch an. */
+    private fun discard(ex: HttpExchange) = aside { runCatching { val b = ByteArray(CHUNK); var left = 2L * maxBytes; while (left > 0) { val n = ex.requestBody.read(b); if (n < 0) break; left -= n } } }
+
+    private class BusyException : Exception()
+
+    /** Liest höchstens [maxBytes], sonst null. Der Speicher dafür bleibt bis zum Schließen belegt. */
+    private inner class Incoming(declared: Long?) : AutoCloseable {
+        private val alone = declared == null || declared > LARGE
+        private var turn = false
+        private var held = 0
+        fun read(from: java.io.InputStream): ByteArray? {
+            if (alone) { if (!large.tryAcquire(20, TimeUnit.SECONDS)) throw BusyException(); turn = true }
+            val parts = ArrayList<ByteArray>()
+            var size = 0
+            while (true) {
+                if (!alone) { if (!memory.tryAcquire(5, TimeUnit.SECONDS)) throw BusyException(); held++ }
+                val part = from.readNBytes(CHUNK)
+                size += part.size
+                if (size > maxBytes) return null
+                parts += part
+                if (part.size < CHUNK) break
+            }
+            if (parts.size == 1) return parts[0]
+            val all = ByteArray(size); var at = 0
+            for (p in parts) { p.copyInto(all, at); at += p.size }
+            return all
+        }
+        override fun close() { memory.release(held); if (turn) large.release() }
+    }
+
+    private fun serve(ex: HttpExchange, method: String, household: String, whole: Boolean, device: String?, bodyHash: String?, share: Semaphore) {
         when {
             whole && method == "DELETE" -> {
                 val body = ex.requestBody.readNBytes(129)
@@ -138,20 +197,22 @@ class PelmutServer(
                 val wait = (query["wait"]?.toLongOrNull() ?: 0).coerceIn(0, MAX_WAIT_SECONDS)
                 val list = if (known != null && wait > 0) {
                     if (!waiting.tryAcquire()) return reply(ex, 503, error("busy"))
-                    slots.release()
-                    try { store.awaitChange(household, known, wait * 1000) } finally { waiting.release(); slots.acquireUninterruptibly() }
+                    share.release()
+                    try { aside { store.awaitChange(household, known, wait * 1000) } } finally { waiting.release(); aside { share.acquireUninterruptibly() } }
                 } else store.list(household)
                 reply(ex, 200, json(list))
             }
             device != null && method == "GET" ->
-                store.read(household, device)?.let { reply(ex, 200, it, "application/octet-stream") } ?: reply(ex, 404, error("missing"))
+                store.open(household, device)?.use { reply(ex, 200, it) } ?: reply(ex, 404, error("missing"))
             device != null && method == "PUT" -> {
-                val declared = h.getFirst("Content-Length")?.toLongOrNull()
-                if (declared != null && declared > maxBytes) return reply(ex, 413, error("size"))
-                val body = ex.requestBody.readNBytes(maxBytes + 1)
-                if (body.size > maxBytes) return reply(ex, 413, error("size"))
-                if (Auth.hash(body) != bodyHash) return reply(ex, 400, error("hash"))
-                val entry = store.write(household, device, body)
+                val declared = ex.requestHeaders.getFirst("Content-Length")?.toLongOrNull()
+                if (declared != null && declared > maxBytes) { discard(ex); return reply(ex, 413, error("size")) }
+                val entry = Incoming(declared).use { incoming ->
+                    val body = try { aside { incoming.read(ex.requestBody) } } catch (e: BusyException) { discard(ex); throw e }
+                    if (body == null) { discard(ex); return reply(ex, 413, error("size")) }
+                    if (Auth.hash(body) != bodyHash) return reply(ex, 400, error("hash"))
+                    store.write(household, device, body)
+                }
                 reply(ex, 200, """{"version":"${entry.version}"}""")
             }
             device != null && method == "DELETE" -> { store.delete(household, device); reply(ex, 200, "{}") }
@@ -207,7 +268,16 @@ class PelmutServer(
 
     private fun reply(ex: HttpExchange, status: Int, body: String) = reply(ex, status, body.toByteArray(), "application/json")
 
-    private fun reply(ex: HttpExchange, status: Int, body: ByteArray, type: String) {
+    private fun reply(ex: HttpExchange, status: Int, body: ByteArray, type: String) { head(ex, type); ex.sendResponseHeaders(status, body.size.toLong()); ex.responseBody.use { it.write(body) } }
+
+    /** Ein Datenstand, Stück für Stück von der Platte. Ein langsames Gerät hält so weder Platz noch Arbeitsspeicher fest. */
+    private fun reply(ex: HttpExchange, status: Int, body: Store.Content) = aside {
+        head(ex, "application/octet-stream")
+        ex.sendResponseHeaders(status, body.size)
+        ex.responseBody.use { body.stream.copyTo(it, CHUNK) }
+    }
+
+    private fun head(ex: HttpExchange, type: String) {
         ex.responseHeaders.set("Content-Type", type)
         ex.responseHeaders.set("Cache-Control", "no-store")
         // Daran erkennt die App, dass sie Gästen ein eigenes Passwort geben kann.
@@ -217,13 +287,15 @@ class PelmutServer(
         // Seit 1.3.0 steht alles Weitere hier. So kann die App sagen, welche Fassung für etwas nötig wäre, ohne irgendwo nachzufragen.
         ex.responseHeaders.set("X-Pelmut-Server", version)
         ex.responseHeaders.set("X-Pelmut-Features", features.joinToString(" "))
-        ex.sendResponseHeaders(status, body.size.toLong())
-        ex.responseBody.use { it.write(body) }
     }
 
     companion object {
         const val DEFAULT_PORT = 47480
         private const val MAX_PARALLEL = 64
+        /** Eine Party mit 50 Geräten holt eine Änderung fast gleichzeitig ab. */
+        private const val MAX_PER_HOUSEHOLD = 32
+        private const val CHUNK = 32 * 1024
+        private const val LARGE = 1024 * 1024
         private const val MAX_WAIT_SECONDS = 50L
         private val ROUTE = Regex("/v1/households/([0-9a-f]{12})(/devices(?:/([A-Za-z0-9-]{1,64}))?)?")
         private val ACCESS = Regex("/v1/households/([0-9a-f]{12})/access")

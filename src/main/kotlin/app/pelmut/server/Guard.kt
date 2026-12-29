@@ -23,9 +23,12 @@ class Guard(
     private val requests = HashMap<String, Count>()
 
     /** Zählt eine neue Anmeldung. false = von dieser Adresse kamen heute schon genug. */
-    @Synchronized fun mayRegister(address: String, party: Boolean = false): Boolean =
-        (!party || parties.allow(network(address), 86_400_000L, partiesPerDay)) && registrations.allow(network(address), 86_400_000L, newPerDay)
-
+    @Synchronized fun mayRegister(address: String, party: Boolean = false): Boolean {
+        val from = network(address)
+        // Ein Anschluss bekommt bei IPv6 oft gleich Hunderte solcher Netze. Zusammen dürfen auch die nicht beliebig viel.
+        val wide = if (':' in address && from.length == 16) from.take(12) else null
+        return (!party || parties.allow(from, DAY, partiesPerDay)) && registrations.allow(from, DAY, newPerDay) && (wide == null || registrations.allow(wide, DAY, newPerDay * 10))
+    }
 
     /** Bei einer Party holen viele Geräte dieselbe Änderung ab. */
     @Synchronized fun mayAsk(household: String, party: Boolean = false): Boolean = requests.allow(household, 60_000L, if (party) requestsPerMinute * 10 else requestsPerMinute)
@@ -56,6 +59,7 @@ class Guard(
     }
 
     companion object {
+        private const val DAY = 86_400_000L
         fun readBlocked(file: File): Set<String> = if (file.exists()) file.readLines().map { it.trim() }.filter { Store.HOUSEHOLD.matches(it) }.toSet() else emptySet()
     }
 }

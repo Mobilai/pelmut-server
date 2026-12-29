@@ -19,7 +19,11 @@ dependencies {
     testImplementation(kotlin("test"))
 }
 
-tasks.test { useJUnitPlatform() }
+tasks.test {
+    useJUnitPlatform()
+    // Wie im Betrieb, siehe serve() in Main.kt
+    for (k in listOf("parallelism", "maxPoolSize")) systemProperty("jdk.virtualThreadScheduler.$k", 128)
+}
 
 /** Eine einzige Datei mit allem, was der Server braucht: java -jar pelmut-server.jar */
 tasks.register<Jar>("serverJar") {
@@ -54,6 +58,6 @@ tasks.register<Tar>("bundle") {
     compression = Compression.GZIP
     into(name)
     from(tasks.named("serverJar"), bundleFiles)
-    from(".env.example", "compose.yaml", "compose.bauen.yaml", "pelmut-server.sh", "pelmut-server.service", "LICENSE", "VERSION")
+    from(".env.example", "compose.yaml", "compose.bauen.yaml", "pelmut-server.sh", "pelmut-server.service", "LICENSE", "VERSION", "README.md", "CHANGELOG.md")
     from("docs/SELBST-HOSTEN.md") { into("docs") }
 }

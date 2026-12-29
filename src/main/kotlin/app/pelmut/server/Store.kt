@@ -183,11 +183,16 @@ class Store(
         list(household)
     }
 
+    class Content(val size: Long, val stream: java.io.InputStream) : AutoCloseable { override fun close() = stream.close() }
+
     /** Gelesen wird ohne Sperre. Weil Schreiben erst daneben ablegt und dann umbenennt, ist der Inhalt immer vollständig. */
-    fun read(household: String, device: String): ByteArray? {
-        lock.withLock { check(households[household]); pending[household to device]?.let { return it }; if (households[household]?.entries?.containsKey(device) != true) return null }
-        return try { file(household, device).readBytes() } catch (e: java.io.FileNotFoundException) { null } catch (e: java.nio.file.NoSuchFileException) { null }
+    fun open(household: String, device: String): Content? {
+        lock.withLock { check(households[household]); pending[household to device]?.let { return Content(it.size.toLong(), it.inputStream()) }; if (households[household]?.entries?.containsKey(device) != true) return null }
+        // Größe und Inhalt aus derselben geöffneten Datei: Wird sie währenddessen ersetzt, kommt noch ganz die alte an.
+        return try { java.io.FileInputStream(file(household, device)).let { Content(it.channel.size(), it) } } catch (e: java.io.FileNotFoundException) { null }
     }
+
+    fun read(household: String, device: String): ByteArray? = open(household, device)?.use { it.stream.readBytes() }
 
     fun write(household: String, device: String, data: ByteArray): Entry = lock.withLock {
         val existing = households[household]
@@ -215,7 +220,7 @@ class Store(
         target.parentFile.mkdirs()
         // Erst daneben schreiben, dann umbenennen: Ein Stromausfall hinterlässt nie eine halbe Datei.
         val temp = File(target.parentFile, "$device.tmp")
-        temp.outputStream().use { it.write(data); it.fd.sync() }
+        temp.outputStream().use { data.inputStream().copyTo(it, 64 * 1024); it.fd.sync() }
         move(temp, target)
     }
 
@@ -228,7 +233,7 @@ class Store(
             val (household, device) = key
             val target = file(household, device)
             val temp = File(target.parentFile, "$device.neu.tmp")
-            val written = runCatching { target.parentFile.mkdirs(); temp.outputStream().use { it.write(data); it.fd.sync() } }
+            val written = runCatching { target.parentFile.mkdirs(); temp.outputStream().use { data.inputStream().copyTo(it, 64 * 1024); it.fd.sync() } }
             lock.withLock {
                 if (pending[key] !== data) {
                     temp.delete()

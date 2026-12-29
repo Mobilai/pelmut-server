@@ -7,7 +7,7 @@ Ein eigener Server ist etwas für dich, wenn auch die verschlüsselte Kopie nur 
 - **Der Server ist nur für den Abgleich da.** Er ist keine Sicherung und keine Webseite, auf der du deine Listen siehst. Pelmut
   funktioniert auch ohne ihn.
 - **Partys laufen von sich aus über den Pelmut-Server,** weil Gäste dort nur die Einladung brauchen. Wer möchte, wählt beim Anlegen
-  den eigenen (ab Pelmut 0.24.1 auf Android, 0.25.1 am PC).
+  den eigenen (ab Pelmut 0.24.1).
 
 **Der Weg in Kürze:** Server starten (Abschnitt 3), einen Zugang wählen und einrichten (2 und 4), App verbinden (5).
 Plane eine halbe Stunde ein. Du solltest wissen, wie man im Terminal Befehle eingibt und eine Datei bearbeitet.
@@ -19,15 +19,11 @@ Plane eine halbe Stunde ein. Du solltest wissen, wie man im Terminal Befehle ein
 | Einen Rechner, der dauerhaft läuft | NAS, Raspberry Pi (64 Bit), Mini-PC oder gemieteter Server. 256 MB freier Arbeitsspeicher und 1 GB Platte reichen | Strom |
 | Docker mit Compose **oder** Java 21 | Docker ist der einfachere Weg | keine |
 | Einen Weg vom Handy zum Server | siehe Abschnitt 2, das ist die wichtigste Entscheidung | meist keine, bei Weg C und E eine Domain |
-| Auf **jedem** Gerät im Haushalt | Pelmut ab 0.24.0, am PC ab 0.25.0, und bei Weg A und B die VPN-App | keine |
+| Auf **jedem** Gerät im Haushalt | Pelmut ab 0.24.0, und bei Weg A und B die VPN-App | keine |
 | Eine richtig gehende Uhr | auf Server und Geräten, höchstens zehn Minuten Abweichung | keine |
 
 Nicht nötig sind eine feste IP-Adresse, eine Datenbank oder ein Konto bei Pelmut. Offene Ports im Router braucht nur Weg E,
 bei Weg B richtet der Router sie selbst ein.
-
-**Muss das VPN immer an sein?** Nein. Pelmut arbeitet ohne Verbindung ganz normal weiter und holt den Abgleich nach, sobald
-der Server wieder erreichbar ist. Damit die Liste unterwegs aktuell ist, muss das VPN aber in diesem Moment verbunden sein.
-Bequem ist es deshalb, es einfach eingeschaltet zu lassen.
 
 ## 2. Wie erreichen die Geräte den Server?
 
@@ -52,7 +48,7 @@ Bequem ist es deshalb, es einfach eingeschaltet zu lassen.
 
 - **Android erlaubt nur ein VPN gleichzeitig.** Wer schon eines nutzt, etwa von der Uni oder der Arbeit, muss jeweils umschalten.
 - **Das VPN muss nicht immer an sein.** Pelmut arbeitet ohne Verbindung normal weiter und holt den Abgleich nach. Aktuell ist die Liste
-  unterwegs aber nur, solange es verbunden ist.
+  unterwegs aber nur, solange es verbunden ist. Am bequemsten bleibt es einfach eingeschaltet.
 
 **Gut zu wissen bei C, D und E (aus dem Internet erreichbar)**
 
