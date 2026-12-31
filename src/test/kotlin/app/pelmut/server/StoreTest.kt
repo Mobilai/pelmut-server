@@ -102,4 +102,32 @@ class StoreTest {
         block.deleteRecursively(); s.flush()
         assertEquals(10, File(File(dir, id(1)), "a.bin").length())
     }
+
+    /** Sonst wartete ein Gerät auf eine Änderung, die längst da ist. */
+    @Test
+    fun `a household that comes back never repeats an old revision`() {
+        val s = Store(java.nio.file.Files.createTempDirectory("pelmut-rev").toFile(), 5, 5); val h = "a".repeat(12)
+        repeat(3) { s.write(h, "g", ByteArray(it + 1)) }
+        val known = s.list(h).revision
+        s.delete(h, "g")
+        repeat(3) { s.write(h, "neu", ByteArray(it + 1)); assertTrue(s.list(h).revision != known) }
+    }
+
+    /** Was niemand teilt, liegt nur herum. Partys bleiben bis zu ihrem Ende, sie werden lange im Voraus angelegt. */
+    @Test
+    fun `lonely households leave after a month but parties stay`() {
+        var t = 1_000_000_000_000L; val day = 86_400_000L; val key = "0".repeat(64)
+        val s = Store(java.nio.file.Files.createTempDirectory("pelmut-allein").toFile(), 9, 5, { t })
+        val (alone, pair, party, used) = listOf("a", "b", "c", "d").map { it.repeat(12) }
+        listOf(alone, pair, used).forEach { s.register(it, key) }; s.register(party, key, until = t + 200 * day)
+        listOf(alone, pair, party, used).forEach { s.write(it, "g1", ByteArray(3)) }; s.write(pair, "g2", ByteArray(3))
+        t += 29 * day; s.write(used, "g1", ByteArray(4)); assertEquals(0, s.prune(180 * day, aloneMs = 30 * day))
+        t += 2 * day; assertEquals(1, s.prune(180 * day, aloneMs = 30 * day))
+        assertEquals(null, s.accessOf(alone)); assertEquals(listOf(2, 1, 1), listOf(pair, party, used).map { s.list(it).entries.size })
+        // Kommt das Gerät wieder, meldet es sich einfach neu an.
+        s.register(alone, key); s.write(alone, "g1", ByteArray(3)); assertEquals(1, s.list(alone).entries.size)
+        // Auch nach 180 Tagen bleibt eine Party, die erst noch stattfindet.
+        t += 155 * day; s.prune(180 * day, aloneMs = 30 * day); assertEquals(1, s.list(party).entries.size); assertEquals(null, s.accessOf(pair))
+        t += 20 * day; s.prune(180 * day, aloneMs = 30 * day); assertEquals(null, s.accessOf(party))
+    }
 }

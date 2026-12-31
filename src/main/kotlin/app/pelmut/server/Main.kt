@@ -73,6 +73,7 @@ private fun serve(data: File, port: Int) {
     val open = when (env("PELMUT_OPEN")) { null, "false" -> false; "true" -> true; else -> fail("PELMUT_OPEN muss true oder false sein") }
     val guard = if (open) Guard(env("PELMUT_IP_HEADER"), number("PELMUT_NEW_PER_DAY", 10, 1..100_000), number("PELMUT_NEW_PARTIES_PER_DAY", 3, 1..100_000), blockedFile = blocked(data)) else null
     val keepDays = number("PELMUT_KEEP_DAYS", 180, 7..3650)
+    val aloneDays = number("PELMUT_KEEP_ALONE_DAYS", 30, 7..3650)
     val server = try {
         PelmutServer(store, Auth(password), port, version, number("PELMUT_MAX_MB", 16, 1..64) * 1024 * 1024, ::log, guard, number("PELMUT_MAX_WAITING", if (open) 5000 else 200, 1..100_000))
     } catch (e: java.net.BindException) {
@@ -85,8 +86,8 @@ private fun serve(data: File, port: Int) {
     Thread {
         while (true) {
             keepGoing("Aufräumen") {
-                val n = store.prune(keepDays * 86_400_000L, guard?.blocked().orEmpty())
-                if (n > 0) log("$n verwaiste Geräte entfernt")
+                val n = store.prune(keepDays * 86_400_000L, guard?.blocked().orEmpty(), aloneDays * 86_400_000L)
+                if (n > 0) log("$n lange stille Geräte entfernt")
                 tight(data)?.let { if (System.currentTimeMillis() - warned > 86_400_000L) { warned = System.currentTimeMillis(); log(it) } }
             }
             Thread.sleep(3_600_000L)
@@ -136,7 +137,7 @@ private fun status(data: File) {
     val all = File(data, "households").listFiles { f -> f.isDirectory && Store.HOUSEHOLD.matches(f.name) }.orEmpty()
     val states = all.flatMap { d -> d.listFiles { f -> f.name.endsWith(".bin") }.orEmpty().toList() }
     println("Fassung:   $version, ${if (healthy(number("PELMUT_PORT", PelmutServer.DEFAULT_PORT, 1..65535))) "läuft" else "antwortet nicht"}")
-    println("Haushalte: ${all.size}, davon ${all.count { File(it, "until").exists() }} Partys")
+    println("Haushalte: ${all.size}, davon ${all.count { File(it, "until").exists() }} Partys und ${states.groupBy { it.parentFile }.count { it.value.size == 1 }} mit nur einem Gerät")
     println("Geräte:    ${states.size}")
     println("Belegt:    ${states.sumOf { it.length() } / 1024} kB")
     println("Platte:    ${data.usableSpace / MB} von ${data.totalSpace / MB} MB frei")

@@ -288,8 +288,8 @@ könnte aber die abgelegten Stände anderer löschen oder überschreiben, also n
 merken davon nichts, sie bekommen jede Änderung sofort. Beim Beenden speichert er alles. Fällt der Strom aus, fehlen höchstens die letzten
 Minuten, und die Geräte laden sie beim nächsten Abgleich neu hoch.
 
-**Aufräumen.** Meldet sich ein Gerät 180 Tage lang nicht mit Änderungen, entfernt der Server dessen Kopie. Kommt es wieder,
-lädt es sie neu hoch.
+**Aufräumen.** Meldet sich ein Gerät 180 Tage lang nicht mit Änderungen, entfernt der Server dessen Kopie. Hat ein Haushalt nur ein
+Gerät, genügen 30 Tage. Kommt es wieder, lädt es sie neu hoch. Partys bleiben bis einen Tag nach ihrem Ende.
 
 ### Einstellungen
 
@@ -305,6 +305,7 @@ lädt es sie neu hoch.
 | `PELMUT_MAX_PARTY_DEVICES` | dasselbe für Party-Haushalte, nur offen | `50` |
 | `PELMUT_MAX_MB` | größter erlaubter Datenstand | `16` |
 | `PELMUT_KEEP_DAYS` | so lange bleiben Stände stiller Geräte | `180` |
+| `PELMUT_KEEP_ALONE_DAYS` | dasselbe, wenn der Haushalt nur ein Gerät hat | `30` |
 | `PELMUT_MAX_HOUSEHOLD_MB` | Speicher je Haushalt | `320` |
 | `PELMUT_MAX_TOTAL_MB` | Speicher für alle zusammen. `auto`: wächst mit der Platte. Ein Fünftel, höchstens 2 GB, bleibt für die Haushalte frei, die schon da sind | `2048` |
 | `PELMUT_SAVE_SECONDS` | so lange sammelt der Server Änderungen, bevor er sie schreibt. `0`: sofort | `300` |

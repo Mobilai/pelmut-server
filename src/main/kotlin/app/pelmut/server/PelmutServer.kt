@@ -118,7 +118,9 @@ class PelmutServer(
             Auth.Result.WRONG_CLOCK -> return reply(ex, 401, error("clock"))
             Auth.Result.DENIED -> {
                 val t = System.currentTimeMillis()
-                if (t - lastDenied > 60_000) { lastDenied = t; log("Anfrage mit falschem Passwort abgewiesen") }
+                // Auf einem offenen Server fragt jeder neue Haushalt erst einmal, bevor er sich anmeldet, und Suchprogramme fragen ohne alles. Beides ist kein falsches Passwort.
+                val expected = guard != null && (h.getFirst("X-Pelmut-Auth") == null || id != null && store.accessOf(id) == null)
+                if (!expected && t - lastDenied > 60_000) { lastDenied = t; log("Anfrage mit falschem Passwort abgewiesen") }
                 return reply(ex, 401, error("password"))
             }
         }

@@ -6,6 +6,16 @@ Der Server zählt für sich. Eine neue Nummer gibt es nur, wenn sich an ihm etwa
 - **Zweite Stelle** (1.**1**.0): kann etwas Neues, das eine kommende App braucht. Vor der App einspielen.
 - **Erste Stelle** (**2**.0.0): spricht anders mit der App (`/v2` in den Adressen). Der alte Weg muss weiterlaufen, solange ältere Apps ihn nutzen.
 
+## 1.4.3
+
+- **Verlassene Haushalte gehen früher:** Liegt für einen Haushalt nur der Stand eines einzigen Geräts da und ändert sich 30 Tage nichts, löscht ihn der Server (`PELMUT_KEEP_ALONE_DAYS`). Bisher waren es 180 Tage. Kommt das Gerät wieder, meldet es sich von selbst neu an.
+- **Partys bleiben bis zu ihrem Ende.** Lag das Fest über 180 Tage in der Zukunft, konnte der Server ihre Daten vorher löschen.
+- Meldete sich ein Haushalt nach dem Löschen neu an, konnte ein wartendes Gerät eine Änderung verpassen, bis die nächste kam.
+- Im Protokoll eines offenen Servers steht „falsches Passwort“ nur noch, wenn es wirklich eins war, nicht bei jedem neuen Haushalt.
+- `pelmut-server status` nennt auch die Haushalte mit nur einem Gerät. Nach einem gewollten Neustart steht nicht mehr „Failed“ im Protokoll.
+
+Kein Zeitdruck: App und Server vertragen sich in jeder Kombination ab 1.0.0.
+
 ## 1.4.2
 
 - **Langsame Geräte halten niemanden mehr auf.** Schon zwei Handys mit schlechtem Netz konnten einen kleinen Server für alle anderen anhalten, bis ihre Übertragung fertig war.

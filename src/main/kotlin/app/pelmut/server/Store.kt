@@ -58,7 +58,7 @@ class Store(
 
     private inner class Household {
         val entries = sortedMapOf<String, Entry>()
-        var revision = 0L
+        var revision = ++changes
         var access: String? = null
         var accessAt = 0L
         var goneAt: Long? = null
@@ -74,6 +74,8 @@ class Store(
 
     // Kein synchronized: Darauf wartende Anfragen würden sonst je einen ganzen Betriebssystem-Thread festhalten.
     private val lock = ReentrantLock()
+    /** Zählt über alle Haushalte. Finge jeder bei null an, trüge ein gelöschter und neu angemeldeter wieder alte Nummern, und wartende Geräte verpassten Neues. */
+    private var changes = 0L
     private val households = HashMap<String, Household>()
     private val appeared = lock.newCondition()!!
     private var total = 0L
@@ -314,10 +316,11 @@ class Store(
     }
 
     /**
-     * Entfernt Stände von Geräten, die sich lange nicht gemeldet haben, und Anmeldungen, denen nie etwas folgte.
+     * Entfernt Stände von Geräten, die sich lange nicht gemeldet haben, und Anmeldungen, denen nie etwas folgte. Haushalte mit nur einem
+     * Gerät gehen schon nach [aloneMs]: Dort gleicht niemand etwas ab. Partys bleiben bis zu ihrem Ende, sie entstehen oft lange vorher.
      * Ein lebendes Gerät meldet sich einfach neu an und lädt seinen Stand wieder hoch.
      */
-    fun prune(olderThanMs: Long, blocked: Set<String> = emptySet()): Int = lock.withLock {
+    fun prune(olderThanMs: Long, blocked: Set<String> = emptySet(), aloneMs: Long = olderThanMs): Int = lock.withLock {
         val limit = now() - olderThanMs
         blocked.forEach { b -> if (households[b]?.entries?.isNotEmpty() == true) erase(b) }
         // Ein Tag Luft, damit auch Geräte mit falscher Uhr noch das Letzte mitbekommen.
@@ -327,7 +330,8 @@ class Store(
             // Wer sie angelegt hat, kann sie auch jetzt noch auflösen. So lange weiß der Server, dass es sie gab.
             if (h.owner == null || h.until!! + PARTY_NOTE_MS < now()) forget(id)
         }
-        val old = households.flatMap { (id, h) -> h.entries.values.filter { it.updatedAt < limit }.map { id to it.device } }.count { (id, device) -> delete(id, device) }
+        val alone = now() - minOf(aloneMs, olderThanMs)
+        val old = households.filterValues { it.until == null }.flatMap { (id, h) -> h.entries.values.filter { it.updatedAt < if (h.entries.size == 1) alone else limit }.map { id to it.device } }.count { (id, device) -> delete(id, device) }
         households.filter { (id, h) -> id !in blocked && h.owner == null && h.entries.isEmpty() && (h.goneAt?.let { it < limit } ?: (h.accessAt < now() - UNUSED_MS)) }.keys.toList().forEach(::forget)
         old
     }
@@ -335,7 +339,7 @@ class Store(
     fun summary(): Pair<Int, Int> = lock.withLock { households.size to households.values.sumOf { it.entries.size } }
 
     private fun changed(h: Household) {
-        h.revision++
+        h.revision = ++changes
         h.changed.signalAll()
     }
 

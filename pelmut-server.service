@@ -12,6 +12,8 @@ Environment=PELMUT_DATA=/var/lib/pelmut
 #Environment=PELMUT_URL=https://server.mein-netz.ts.net
 ExecStart=/usr/bin/java -XX:+UseSerialGC -Xmx128m -jar /opt/pelmut/pelmut-server.jar
 Restart=on-failure
+# So beendet sich Java auf Wunsch. Ohne die Zeile stünde nach jedem Neustart „Failed“ im Protokoll.
+SuccessExitStatus=143
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
