@@ -67,6 +67,8 @@ class PelmutServer(
                     handle(ex)
                 } catch (e: GoneException) {
                     runCatching { reply(ex, 410, e.secret?.let { """{"error":"gone","secret":"$it"}""" } ?: error("gone")) }
+                } catch (e: VanishedException) {
+                    runCatching { reply(ex, 401, error("password")) }
                 } catch (e: LimitException) {
                     runCatching { reply(ex, 507, error("limit")) }
                     val t = System.currentTimeMillis()
@@ -113,13 +115,14 @@ class PelmutServer(
         val m = ROUTE.matchEntire(path)
         val id = m?.groupValues?.get(1)
         if (id != null && id in guard?.blocked().orEmpty()) return reply(ex, 403, error("blocked"))
-        when (auth.check(method, signed, h.getFirst("X-Pelmut-Time"), bodyHash, h.getFirst("X-Pelmut-Auth"), id, id?.let(store::accessOf))) {
+        val access = id?.let(store::accessOf)
+        when (auth.check(method, signed, h.getFirst("X-Pelmut-Time"), bodyHash, h.getFirst("X-Pelmut-Auth"), id, access)) {
             Auth.Result.OK -> Unit
             Auth.Result.WRONG_CLOCK -> return reply(ex, 401, error("clock"))
             Auth.Result.DENIED -> {
                 val t = System.currentTimeMillis()
                 // Auf einem offenen Server fragt jeder neue Haushalt erst einmal, bevor er sich anmeldet, und Suchprogramme fragen ohne alles. Beides ist kein falsches Passwort.
-                val expected = guard != null && (h.getFirst("X-Pelmut-Auth") == null || id != null && store.accessOf(id) == null)
+                val expected = guard != null && (h.getFirst("X-Pelmut-Auth") == null || id != null && access == null)
                 if (!expected && t - lastDenied > 60_000) { lastDenied = t; log("Anfrage mit falschem Passwort abgewiesen") }
                 return reply(ex, 401, error("password"))
             }
@@ -132,7 +135,7 @@ class PelmutServer(
         if (guard?.mayAsk(household, store.isParty(household)) == false) { discard(ex); return reply(ex, 429, error("often")) }
         val share = shares.computeIfAbsent(household) { Semaphore(MAX_PER_HOUSEHOLD) }
         if (!aside { share.tryAcquire(2, TimeUnit.SECONDS) }) { discard(ex); return reply(ex, 503, error("busy")) }
-        try { serve(ex, method, household, whole, device, bodyHash, share) } finally {
+        try { serve(ex, method, household, whole, device, bodyHash, share, access) } finally {
             share.release()
             // Kommt genau jetzt eine Anfrage dazu, darf der Haushalt kurz etwas mehr. Das schadet nicht.
             if (share.availablePermits() == MAX_PER_HOUSEHOLD) shares.remove(household, share)
@@ -175,10 +178,10 @@ class PelmutServer(
         override fun close() { memory.release(held); if (turn) large.release() }
     }
 
-    private fun serve(ex: HttpExchange, method: String, household: String, whole: Boolean, device: String?, bodyHash: String?, share: Semaphore) {
+    private fun serve(ex: HttpExchange, method: String, household: String, whole: Boolean, device: String?, bodyHash: String?, share: Semaphore, access: String?) {
         when {
             whole && method == "DELETE" -> {
-                val body = ex.requestBody.readNBytes(129)
+                val body = aside { ex.requestBody.readNBytes(129) }
                 if (body.isEmpty()) {
                     // Ein Gast soll nicht für alle löschen können.
                     if (store.hasOwner(household)) return reply(ex, 403, error("owner"))
@@ -213,7 +216,7 @@ class PelmutServer(
                     val body = try { aside { incoming.read(ex.requestBody) } } catch (e: BusyException) { discard(ex); throw e }
                     if (body == null) { discard(ex); return reply(ex, 413, error("size")) }
                     if (Auth.hash(body) != bodyHash) return reply(ex, 400, error("hash"))
-                    store.write(household, device, body)
+                    store.write(household, device, body, access)
                 }
                 reply(ex, 200, """{"version":"${entry.version}"}""")
             }
@@ -226,7 +229,7 @@ class PelmutServer(
         if (ex.requestMethod != "PUT") return reply(ex, 405, error("method"))
         val g = guard ?: return reply(ex, 403, error("closed"))
         if (household in g.blocked()) return reply(ex, 403, error("blocked"))
-        val body = ex.requestBody.readNBytes(65)
+        val body = aside { ex.requestBody.readNBytes(65) }
         val key = body.decodeToString()
         if (!Auth.OWN_KEY.matches(key) || Auth.hash(body) != bodyHash) return reply(ex, 400, error("hash"))
         val time = ex.requestHeaders.getFirst("X-Pelmut-Time")

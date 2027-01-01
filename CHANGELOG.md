@@ -6,6 +6,13 @@ Der Server zählt für sich. Eine neue Nummer gibt es nur, wenn sich an ihm etwa
 - **Zweite Stelle** (1.**1**.0): kann etwas Neues, das eine kommende App braucht. Vor der App einspielen.
 - **Erste Stelle** (**2**.0.0): spricht anders mit der App (`/v2` in den Adressen). Der alte Weg muss weiterlaufen, solange ältere Apps ihn nutzen.
 
+## 1.4.4
+
+- **Kein Haushalt sperrt sich mehr aus:** Lud ein Gerät langsam hoch, während das letzte andere den Haushalt verließ, entstand er ohne Zugang neu. Danach wies der Server alle seine Geräte ab. Jetzt melden sie sich einfach neu an.
+- Wer eine Anmeldung oder Löschung nur tröpfelnd schickt, belegt keinen Platz mehr, den andere brauchen.
+
+Kein Zeitdruck: App und Server vertragen sich in jeder Kombination ab 1.0.0.
+
 ## 1.4.3
 
 - **Verlassene Haushalte gehen früher:** Liegt für einen Haushalt nur der Stand eines einzigen Geräts da und ändert sich 30 Tage nichts, löscht ihn der Server (`PELMUT_KEEP_ALONE_DAYS`). Bisher waren es 180 Tage. Kommt das Gerät wieder, meldet es sich von selbst neu an.

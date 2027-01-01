@@ -21,6 +21,9 @@ class DateException : Exception()
 /** Der Haushalt hat seine Daten hier gelöscht. Seine Geräte sollen aufhören, statt sie wieder hochzuladen. */
 class GoneException(/** Gesetzt, wenn eine Party aufgelöst wurde: das offengelegte Geheimnis dessen, der sie angelegt hat. */ val secret: String? = null) : Exception()
 
+/** Seit der Prüfung des Zugangs hat der Server diesen Haushalt vergessen. Das Gerät muss ihn neu anmelden. */
+class VanishedException : Exception()
+
 /**
  * Ablage auf der Platte: data/households/<Haushalt>/<Gerät>.bin, daneben „access“ mit dem Schlüssel, mit dem sich der
  * Haushalt angemeldet hat, und „gone“, wenn er sich gelöscht hat. Bei einer Party stehen dort auch „until“ (Ende), „owner“
@@ -196,9 +199,14 @@ class Store(
 
     fun read(household: String, device: String): ByteArray? = open(household, device)?.use { it.stream.readBytes() }
 
-    fun write(household: String, device: String, data: ByteArray): Entry = lock.withLock {
+    /**
+     * [access]: der Zugang, mit dem die Anfrage geprüft wurde. Langsame Geräte laden sekundenlang hoch, und so lange kann das letzte andere
+     * Gerät gegangen sein. Ohne diese Prüfung entstünde der Haushalt ohne Zugang neu, und niemand käme mehr hinein.
+     */
+    fun write(household: String, device: String, data: ByteArray, access: String? = null): Entry = lock.withLock {
         val existing = households[household]
         check(existing)
+        if (access != null && existing?.access != access) throw VanishedException()
         if (existing == null) room(party = false)
         if (existing != null && device !in existing.entries && existing.entries.size >= if (existing.until != null) maxPartyDevices else maxDevices) throw LimitException("Zu viele Geräte in diesem Haushalt")
         val more = data.size - (existing?.entries?.get(device)?.size ?: 0)
