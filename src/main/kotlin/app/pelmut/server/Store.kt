@@ -110,9 +110,17 @@ class Store(
         }
     }
 
+    /** Haushalte, die gerade verschwunden sind. Als Schlange statt als Aufruf, damit sich die Sperren hier und bei den Einladungen nie gegenseitig aufhalten. */
+    val departed = java.util.concurrent.ConcurrentLinkedQueue<String>()
+
     data class Listing(val revision: String, val entries: List<Entry>)
 
     fun isParty(household: String): Boolean = lock.withLock { households[household]?.until != null }
+
+    /** Ist hier angemeldet oder hat hier Stände, und wurde nicht gelöscht. */
+    fun alive(household: String): Boolean = lock.withLock { households[household]?.let { it.goneAt == null && it.dissolved == null } == true }
+
+    fun untilOf(household: String): Long? = lock.withLock { households[household]?.until }
 
     /** Hat diese Party jemanden, der allein über ihre Daten hier bestimmt? */
     fun hasOwner(household: String): Boolean = lock.withLock { households[household]?.also { h -> h.dissolved?.let { throw GoneException(it) } }?.owner != null }
@@ -290,6 +298,7 @@ class Store(
     }
 
     private fun clear(household: String, h: Household) {
+        departed += household
         h.entries.keys.toList().forEach { forgetPending(household, it); file(household, it).delete() }
         total -= h.bytes
         h.entries.clear()
@@ -317,6 +326,7 @@ class Store(
     }
 
     private fun forget(household: String) {
+        departed += household
         households.remove(household)
         val dir = File(root, household)
         File(dir, ACCESS).delete(); File(dir, GONE).delete(); File(dir, UNTIL).delete(); File(dir, OWNER).delete(); File(dir, DISSOLVED).delete()

@@ -20,6 +20,10 @@ import java.util.concurrent.TimeUnit
  *   PUT    /v1/households/<h>/access                 Haushalt mit eigenem Schlüssel anmelden, nur mit [guard]
  *          ?until=<Sekunden>                       Haushalt auf Zeit: mehr Geräte, danach löscht ihn der Server
  *          &owner=<64 Hexzeichen>                  Kennzeichen dessen, der die Party angelegt hat
+ *   PUT    /v1/households/<h>/invites/<nummer>?until=<Sekunden>   Einladung ablegen, verschlüsselt, höchstens sieben Tage oder bis
+ *                                                    zum Ende der Party
+ *   DELETE /v1/households/<h>/invites[/<nummer>]     zurückziehen, ohne Nummer alle
+ *   GET    /v1/invites/<nummer>                      abholen, ohne Anmeldung: Wer eingeladen ist, kennt den Haushalt ja noch nicht
  *   DELETE /v1/households/<h>                        alles von diesem Haushalt entfernen. Eine Party mit Kennzeichen löst nur
  *                                                    auf, wer im Inhalt das Geheimnis dazu schickt. Danach antwortet jede
  *                                                    Anfrage mit 410 und diesem Geheimnis, damit alle Geräte es prüfen können
@@ -34,6 +38,7 @@ class PelmutServer(
     /** Gesetzt = Haushalte dürfen sich selbst anmelden. */
     private val guard: Guard? = null,
     maxWaiting: Int = 200,
+    private val invites: Invites? = null,
 ) {
     private val http = HttpServer.create(InetSocketAddress(port), 0)
     /** Ab Java 21 leichte Threads: Jede geöffnete App hält eine Anfrage offen, und das können Tausende sein. */
@@ -53,7 +58,7 @@ class PelmutServer(
     private var lastLimit = 0L
     private var lastOften = 0L
     /** Was dieser Server kann. Die App fragt danach und nicht nach der Nummer. Neues hinten anfügen, nie etwas umbenennen. */
-    private val features = listOfNotNull("guests", "dissolve", "party-devices", "open".takeIf { guard != null }, "party-dates".takeIf { guard != null })
+    private val features = listOfNotNull("guests", "dissolve", "party-devices", "open".takeIf { guard != null }, "party-dates".takeIf { guard != null }, "invites".takeIf { invites != null })
 
     val port: Int get() = http.address.port
 
@@ -112,7 +117,13 @@ class PelmutServer(
         val h = ex.requestHeaders
         val bodyHash = h.getFirst("X-Pelmut-Hash")
         ACCESS.matchEntire(path)?.let { return register(ex, it.groupValues[1], signed, bodyHash) }
-        val m = ROUTE.matchEntire(path)
+        PICK.matchEntire(path)?.let { m ->
+            if (invites == null || method != "GET") return reply(ex, 404, error("unknown"))
+            if (guard?.let { g -> g.mayPick(sender(ex, g)) } == false) return reply(ex, 429, error("often"))
+            return invites.take(m.groupValues[1])?.let { reply(ex, 200, it, "application/octet-stream") } ?: reply(ex, 404, error("expired"))
+        }
+        val offer = OFFER.matchEntire(path)?.takeIf { invites != null }
+        val m = offer ?: ROUTE.matchEntire(path)
         val id = m?.groupValues?.get(1)
         if (id != null && id in guard?.blocked().orEmpty()) return reply(ex, 403, error("blocked"))
         val access = id?.let(store::accessOf)
@@ -130,6 +141,7 @@ class PelmutServer(
 
         if (m == null) return reply(ex, 404, error("unknown"))
         val household = m.groupValues[1]
+        if (offer != null) return offer(ex, method, household, offer.groupValues[2].ifEmpty { null }, bodyHash)
         val whole = m.groupValues[2].isEmpty()
         val device = m.groupValues[3].ifEmpty { null }
         if (guard?.mayAsk(household, store.isParty(household)) == false) { discard(ex); return reply(ex, 429, error("often")) }
@@ -225,6 +237,22 @@ class PelmutServer(
         }
     }
 
+    private fun offer(ex: HttpExchange, method: String, household: String, ticket: String?, bodyHash: String?) {
+        if (guard?.mayAsk(household) == false) return reply(ex, 429, error("often"))
+        if (method == "DELETE") { invites!!.revoke(household, ticket); return reply(ex, 200, "{}") }
+        if (method != "PUT" || ticket == null) return reply(ex, 405, error("method"))
+        val body = aside { ex.requestBody.readNBytes(Invites.MAX_BYTES + 1) }
+        if (Auth.hash(body) != bodyHash) return reply(ex, if (body.size > Invites.MAX_BYTES) 413 else 400, error(if (body.size > Invites.MAX_BYTES) "size" else "hash"))
+        val until = query(ex)["until"]?.takeIf { it.length <= 11 }?.toLongOrNull()?.times(1000) ?: return reply(ex, 400, error("date"))
+        when (invites!!.put(household, ticket, until, body)) {
+            Invites.Put.OK -> reply(ex, 200, "{}")
+            Invites.Put.DATE -> reply(ex, 400, error("date"))
+            Invites.Put.SIZE -> reply(ex, 413, error("size"))
+            Invites.Put.FULL -> reply(ex, 507, error("limit"))
+            Invites.Put.UNKNOWN -> reply(ex, 404, error("missing"))
+        }
+    }
+
     private fun register(ex: HttpExchange, household: String, path: String, bodyHash: String?) {
         if (ex.requestMethod != "PUT") return reply(ex, 405, error("method"))
         val g = guard ?: return reply(ex, 403, error("closed"))
@@ -303,6 +331,8 @@ class PelmutServer(
         private const val LARGE = 1024 * 1024
         private const val MAX_WAIT_SECONDS = 50L
         private val ROUTE = Regex("/v1/households/([0-9a-f]{12})(/devices(?:/([A-Za-z0-9-]{1,64}))?)?")
+        private val OFFER = Regex("/v1/households/([0-9a-f]{12})/invites(?:/([0-9a-f]{32}))?")
+        private val PICK = Regex("/v1/invites/([0-9a-f]{32})")
         private val ACCESS = Regex("/v1/households/([0-9a-f]{12})/access")
     }
 }

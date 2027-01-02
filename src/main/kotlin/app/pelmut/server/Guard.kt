@@ -21,6 +21,7 @@ class Guard(
     private val registrations = HashMap<String, Count>()
     private val parties = HashMap<String, Count>()
     private val requests = HashMap<String, Count>()
+    private val picks = HashMap<String, Count>()
 
     /** Zählt eine neue Anmeldung. false = von dieser Adresse kamen heute schon genug. */
     @Synchronized fun mayRegister(address: String, party: Boolean = false): Boolean {
@@ -32,6 +33,9 @@ class Guard(
 
     /** Bei einer Party holen viele Geräte dieselbe Änderung ab. */
     @Synchronized fun mayAsk(household: String, party: Boolean = false): Boolean = requests.allow(household, 60_000L, if (party) requestsPerMinute * 10 else requestsPerMinute)
+
+    /** Wer Abholnummern durchprobiert, soll nicht weit kommen. Finden könnte er mit 128 Bit ohnehin keine. */
+    @Synchronized fun mayPick(address: String): Boolean = picks.allow(network(address), 60_000L, 30)
 
     private fun HashMap<String, Count>.allow(key: String, window: Long, max: Int): Boolean {
         val t = now()

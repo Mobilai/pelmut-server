@@ -120,4 +120,21 @@ class PelmutServerTest {
         assertTrue(g.mayRegister("2001:db8:2:1::1"), "Ein anderer Anschluss")
         assertEquals(listOf(true, true, false), List(3) { g.mayRegister("192.0.2.7") })
     }
+
+    /** Abholen geht ohne Anmeldung, ablegen und zurückziehen nur mit. */
+    @Test
+    fun guestsPickUpTheirInvitation() {
+        val dir = Files.createTempDirectory("pelmut").toFile(); val store = Store(java.io.File(dir, "h"), 5, 2)
+        val s = PelmutServer(store, Auth(password), 0, "9.9.9", 1000, guard = Guard(), invites = Invites(java.io.File(dir, "i"), store)).also { servers += it; it.start() }
+        val ticket = "0f".repeat(16); val put = "/v1/households/$home/invites/$ticket?until=${System.currentTimeMillis() / 1000 + 3600}"
+        fun pick(t: String = ticket) = http.send(HttpRequest.newBuilder(URI("http://127.0.0.1:${s.port}/v1/invites/$t")).build(), HttpResponse.BodyHandlers.ofByteArray())
+        assertTrue("invites" in s.health().body())
+        assertEquals(404, s.ask("PUT", put, byteArrayOf(5)).statusCode()); s.ask("PUT", "/v1/households/$home/devices/a", ByteArray(3))
+        assertEquals(401, s.ask("PUT", put, byteArrayOf(5), secret = "geraten-und-falsch").statusCode()); assertEquals(404, pick().statusCode())
+        assertEquals(200, s.ask("PUT", put, byteArrayOf(5)).statusCode()); assertContentEquals(byteArrayOf(5), pick().body())
+        assertEquals(413, s.ask("PUT", put, ByteArray(5000)).statusCode()); assertEquals(400, s.ask("PUT", put.substringBefore('?'), byteArrayOf(5)).statusCode())
+        assertEquals(401, s.ask("DELETE", put.substringBefore('?'), secret = "geraten-und-falsch").statusCode()); assertEquals(200, pick().statusCode())
+        assertEquals(200, s.ask("DELETE", "/v1/households/$home/invites").statusCode()); assertEquals(404, pick().statusCode())
+        repeat(40) { pick("1".repeat(32)) }; assertEquals(429, pick("1".repeat(32)).statusCode(), "Durchprobieren wird gebremst")
+    }
 }

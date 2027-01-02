@@ -74,8 +74,9 @@ private fun serve(data: File, port: Int) {
     val guard = if (open) Guard(env("PELMUT_IP_HEADER"), number("PELMUT_NEW_PER_DAY", 10, 1..100_000), number("PELMUT_NEW_PARTIES_PER_DAY", 3, 1..100_000), blockedFile = blocked(data)) else null
     val keepDays = number("PELMUT_KEEP_DAYS", 180, 7..3650)
     val aloneDays = number("PELMUT_KEEP_ALONE_DAYS", 30, 7..3650)
+    val invites = Invites(File(data, "invites"), store)
     val server = try {
-        PelmutServer(store, Auth(password), port, version, number("PELMUT_MAX_MB", 16, 1..64) * 1024 * 1024, ::log, guard, number("PELMUT_MAX_WAITING", if (open) 5000 else 200, 1..100_000))
+        PelmutServer(store, Auth(password), port, version, number("PELMUT_MAX_MB", 16, 1..64) * 1024 * 1024, ::log, guard, number("PELMUT_MAX_WAITING", if (open) 5000 else 200, 1..100_000), invites)
     } catch (e: java.net.BindException) {
         fail("Port $port ist schon belegt")
     }
@@ -87,6 +88,7 @@ private fun serve(data: File, port: Int) {
         while (true) {
             keepGoing("Aufräumen") {
                 val n = store.prune(keepDays * 86_400_000L, guard?.blocked().orEmpty(), aloneDays * 86_400_000L)
+                invites.prune()
                 if (n > 0) log("$n lange stille Geräte entfernt")
                 tight(data)?.let { if (System.currentTimeMillis() - warned > 86_400_000L) { warned = System.currentTimeMillis(); log(it) } }
             }

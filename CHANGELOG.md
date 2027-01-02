@@ -6,6 +6,12 @@ Der Server zählt für sich. Eine neue Nummer gibt es nur, wenn sich an ihm etwa
 - **Zweite Stelle** (1.**1**.0): kann etwas Neues, das eine kommende App braucht. Vor der App einspielen.
 - **Erste Stelle** (**2**.0.0): spricht anders mit der App (`/v2` in den Adressen). Der alte Weg muss weiterlaufen, solange ältere Apps ihn nutzen.
 
+## 1.5.0
+
+- **Einladungen laufen ab:** Die App legt eine Einladung verschlüsselt beim Server ab, der Link enthält nur noch, womit man sie abholt. Nach höchstens sieben Tagen, bei Partys mit deren Ende, löscht sie der Server. Sie lässt sich vorher zurückziehen und verschwindet mit ihrem Haushalt. Merkmal `invites`, Ablage im Ordner `invites`.
+
+Vor App 0.31.0 einspielen. Ältere Apps merken nichts davon.
+
 ## 1.4.4
 
 - **Kein Haushalt sperrt sich mehr aus:** Lud ein Gerät langsam hoch, während das letzte andere den Haushalt verließ, entstand er ohne Zugang neu. Danach wies der Server alle seine Geräte ab. Jetzt melden sie sich einfach neu an.
